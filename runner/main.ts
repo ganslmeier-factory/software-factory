@@ -364,10 +364,22 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   ].join("\n");
 }
 
-/** Job-Image für ein Repo: Standard-Image oder, falls das Repo .factory/Dockerfile hat, ein darauf aufbauendes eigenes. */
-async function imageFor(cfg: Config, repo: string): Promise<string> {
+/**
+ * Job-Image für ein Repo: Standard-Image oder, falls das Repo .factory/Dockerfile hat, ein darauf aufbauendes eigenes.
+ * Das Dockerfile kommt vom Branch des Jobs, sobald es ihn gibt, sonst vom Standard-Branch. So greift eine
+ * Änderung am Dockerfile im Feature-Branch schon beim nächsten Lauf. Der Tag hängt nur am Inhalt, Branch und
+ * Standard-Branch mit gleichem Dockerfile teilen sich also das Image.
+ */
+async function imageFor(cfg: Config, repo: string, branch?: string): Promise<string> {
+  let ref = "";
+  if (branch) {
+    ref = await gh(["api", `repos/${repo}/branches/${encodeURIComponent(branch)}`, "--jq", ".name"])
+      .then((s) => s.trim()).catch(() => "");
+  }
+  const q = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+  log("image:ref", { repo, ref: ref || "default" });
   let file: { sha: string; content: string };
-  try { file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/Dockerfile`])); } catch { return cfg.image; }
+  try { file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/Dockerfile${q}`])); } catch { return cfg.image; }
   const base = (await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"])).trim().replace("sha256:", "").slice(0, 12);
   const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${file.sha.slice(0, 12)}-${base}`;
   const exists = await docker(["image", "inspect", tag]).then(() => true).catch(() => false);
@@ -414,7 +426,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
-    await imageFor(cfg, repo),
+    await imageFor(cfg, repo, `factory/${issue.number}`),
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name });
 }
@@ -613,7 +625,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);
     const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
-    const image = await imageFor(cfg, repo);
+    const image = await imageFor(cfg, repo, `factory/${issueNr}`);
 
     // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
     const src = previewDir(cfg, name);
