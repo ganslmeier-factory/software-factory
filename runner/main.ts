@@ -4,10 +4,11 @@
 // Er schreibt selbst nie Code. Das macht der Agent im Container.
 
 import {
-  appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, readSync,
+  appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
-import { join } from "node:path";
+import { createHash, type Hash } from "node:crypto";
+import { dirname, join, resolve, sep } from "node:path";
 
 export type Config = {
   repos: string[];
@@ -366,9 +367,11 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
 
 /**
  * Job-Image für ein Repo: Standard-Image oder, falls das Repo .factory/Dockerfile hat, ein darauf aufbauendes eigenes.
- * Das Dockerfile kommt vom Branch des Jobs, sobald es ihn gibt, sonst vom Standard-Branch. So greift eine
- * Änderung am Dockerfile im Feature-Branch schon beim nächsten Lauf. Der Tag hängt nur am Inhalt, Branch und
- * Standard-Branch mit gleichem Dockerfile teilen sich also das Image.
+ * Build-Kontext ist ein flacher Klon des Repos, damit COPY in .factory/Dockerfile auf Repo-Dateien greifen kann.
+ * Geklont wird der Branch des Jobs, sobald es ihn gibt, sonst der Standard-Branch. So greift eine Änderung am
+ * Dockerfile im Feature-Branch schon beim nächsten Lauf.
+ * Der Tag hängt nur am Inhalt (Dockerfile, Basis-Image, per COPY/ADD genutzte Repo-Pfade): nicht jeder Commit löst
+ * einen neuen Bau aus, und Branch und Standard-Branch mit gleichem Dockerfile teilen sich das Image.
  */
 async function imageFor(cfg: Config, repo: string, branch?: string): Promise<string> {
   let ref = "";
@@ -377,21 +380,50 @@ async function imageFor(cfg: Config, repo: string, branch?: string): Promise<str
       .then((s) => s.trim()).catch(() => "");
   }
   const q = ref ? `?ref=${encodeURIComponent(ref)}` : "";
+  try { await gh(["api", `repos/${repo}/contents/.factory/Dockerfile${q}`]); } catch { return cfg.image; }
   log("image:ref", { repo, ref: ref || "default" });
-  let file: { sha: string; content: string };
-  try { file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/Dockerfile${q}`])); } catch { return cfg.image; }
-  const base = (await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"])).trim().replace("sha256:", "").slice(0, 12);
-  const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${file.sha.slice(0, 12)}-${base}`;
-  const exists = await docker(["image", "inspect", tag]).then(() => true).catch(() => false);
-  if (!exists) {
-    const dir = join(cfg.dataDir, "images", repo.replace("/", "__"));
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "Dockerfile"), Buffer.from(file.content, "base64").toString("utf8"));
-    log("image:building", { repo, tag });
-    await docker(["build", "-q", "-t", tag, dir], undefined, 45 * 60_000);
-    log("image:built", { repo, tag });
+  const ctx = join(cfg.dataDir, "images", repo.replace("/", "__"), "ctx");
+  rmSync(ctx, { recursive: true, force: true });
+  mkdirSync(dirname(ctx), { recursive: true });
+  try {
+    await gh(["repo", "clone", repo, ctx, "--", "--depth", "1", "--quiet", ...(ref ? ["--branch", ref] : [])]);
+    const dockerfile = join(ctx, ".factory", "Dockerfile");
+    const text = readFileSync(dockerfile, "utf8");
+    const hash = createHash("sha256").update(text);
+    for (const src of copySources(text)) hashPath(hash, resolve(ctx), src);
+    const base = (await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"])).trim().replace("sha256:", "").slice(0, 12);
+    const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${hash.digest("hex").slice(0, 12)}-${base}`;
+    const exists = await docker(["image", "inspect", tag]).then(() => true).catch(() => false);
+    if (!exists) {
+      log("image:building", { repo, ref: ref || "default", tag });
+      await docker(["build", "-q", "-t", tag, "-f", dockerfile, "--build-arg", `FACTORY_BASE=${cfg.image}`, ctx], undefined, 45 * 60_000);
+      log("image:built", { repo, tag });
+    }
+    return tag;
+  } finally {
+    rmSync(ctx, { recursive: true, force: true });
   }
-  return tag;
+}
+
+/** Quellpfade aus COPY/ADD-Zeilen (ohne --from, ohne Optionen, letzter Wert ist das Ziel). */
+export function copySources(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const m = line.match(/^\s*(?:COPY|ADD)\s+(.*)$/i);
+    if (!m || /--from[=\s]/i.test(m[1])) continue;
+    const parts = m[1].trim().split(/\s+/).filter((p) => !p.startsWith("--"));
+    out.push(...parts.slice(0, -1));
+  }
+  return out;
+}
+
+/** Hängt Pfad, Ausführbarkeit und Inhalt (rekursiv, sortiert) an den Hash; bleibt im Klon. */
+function hashPath(hash: Hash, root: string, rel: string) {
+  const abs = resolve(root, rel);
+  if (!abs.startsWith(root + sep) || !existsSync(abs)) { hash.update(`fehlt:${rel}\n`); return; }
+  const st = statSync(abs);
+  if (st.isDirectory()) { for (const e of readdirSync(abs).sort()) hashPath(hash, root, join(rel, e)); return; }
+  hash.update(`${rel}:${st.mode & 0o111}\n`).update(readFileSync(abs));
 }
 
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
