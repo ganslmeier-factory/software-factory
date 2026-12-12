@@ -316,3 +316,18 @@ test("Bau, der requirements.md oder Steering-Dateien ändert, gilt nicht als geb
   assert.equal(ok.metric.status, "accepting");
   prDiff = "src/app/page.tsx\n";
 });
+
+import { copySources } from "./main.ts";
+
+test("copySources: Quellpfade aus COPY/ADD, ohne Optionen, Ziel und --from", () => {
+  const df = [
+    "ARG FACTORY_BASE",
+    "FROM ${FACTORY_BASE}",
+    "COPY --chown=1000:1000 requirements.txt pyproject.toml /app/",
+    "copy scripts/ /opt/scripts",
+    "ADD vendor/lib.tar.gz /opt/",
+    "COPY --from=builder /out /usr/local/bin",
+    "RUN apt-get install -y ffmpeg",
+  ].join("\n");
+  assert.deepEqual(copySources(df), ["requirements.txt", "pyproject.toml", "scripts/", "vendor/lib.tar.gz"]);
+});
