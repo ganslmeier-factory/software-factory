@@ -173,7 +173,7 @@ Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.t
 
 Ohne Zusatz zählt das erste Repo mit Plan, `schritt:Praxis-PBX` wählt ein bestimmtes.
 
-Einrichtung in Heimdall: Anwendung hinzufügen, Typ *HomeAssistant*, URL `http://<server>:8088`, Access token = `statusToken`, *First stat title* `Plätze`, *First stat template* `plaetze`, *Second stat title* `Schritt`, *Second stat template* `schritt`. Name, Farbe und Icon frei (Icon: `http://<server>:8088/logo.png` herunterladen und hochladen).
+Einrichtung in Heimdall: Anwendung hinzufügen, Typ *HomeAssistant*, URL `http://<server>:8088`, Access token = `statusToken`, *First stat title* `Plätze`, *First stat template* `plaetze`, *Second stat title* `Schritt`, *Second stat template* `schritt`. Bleiben die Template-Felder leer, liefert die Konsole trotzdem Plätze und Schritt, nur die Titel stehen dann auf „Total lights“. Name, Farbe und Icon frei (Icon: `http://<server>:8088/logo.png` herunterladen und hochladen).
 
 ```json
 "console": { "port": 8088, "password": "<langes Passwort>", "statusToken": "<anderes langes Token>" }

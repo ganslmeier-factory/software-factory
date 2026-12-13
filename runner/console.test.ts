@@ -183,7 +183,11 @@ test("Kachel: Plätze, Schritt der aktuellen Phase, Gesamtplan", () => {
   assert.equal(tileValue("schritt:gibtsnicht", s), "–");
   assert.equal(tileValue("laeufe", s), "2");
   assert.equal(tileValue("fehler", s), "1");
-  assert.equal(tileValue("{{ states.light | count }}", s), "?");
+  assert.equal(tileValue("unbekannt", s), "?");
+  // Heimdall-Vorgaben, wenn die Template-Felder leer bleiben
+  assert.equal(tileValue("{{ states.light | count}}", s), "1/2");
+  assert.equal(tileValue("{{ states.light | selectattr('state','equalto','on') | list | count }}", s), "2/4");
+  assert.equal(tileValue("", s), "1/2");
   assert.deepEqual(Object.keys(s.projects[0]).sort(), ["done", "name", "phase", "phaseDone", "phaseTotal", "repo", "total"]);
 });
 
@@ -192,6 +196,8 @@ test("Kachel: Token nur als Bearer und exakt", () => {
   assert.ok(!statusAuthorized("Bearer abc12", "abc123"));
   assert.ok(!statusAuthorized("Basic abc123", "abc123"));
   assert.ok(!statusAuthorized("Bearer ", ""));
+  assert.ok(statusAuthorized("Bearer 123456", 123456));
+  assert.ok(!statusAuthorized("Bearer x", { a: 1 }));
 });
 
 test("Kachel: Heimdall-Protokoll (wie Home Assistant) und /api/status", async () => {
@@ -221,4 +227,13 @@ test("Kachel: Heimdall-Protokoll (wie Home Assistant) und /api/status", async ()
   // Konsolen-Login geht auch
   assert.equal((await h(new Request("http://x/api/status", { headers: { authorization: "Basic " + btoa("factory:pw") } }))).status, 200);
   consoleState.plans.clear();
+});
+
+test("Konsole: kaputte config.json gibt 500 mit Hinweis statt Absturz", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-bad-"));
+  const path = join(dir, "config.json");
+  writeFileSync(path, '{"console":{"password":"pw","statusToken":"x",},}');
+  const r = await handler(path)(new Request("http://x/api/", { headers: { authorization: "Bearer x" } }));
+  assert.equal(r.status, 500);
+  assert.match(await r.text(), /kein gültiges JSON/);
 });

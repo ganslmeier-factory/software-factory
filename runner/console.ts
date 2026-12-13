@@ -224,9 +224,11 @@ export function authorized(header: string | null, password: string): boolean {
 }
 
 /** Lesezugriff für Dashboards (Heimdall): eigenes Token als Bearer, damit das Konsolen-Passwort dort nicht liegen muss. */
-export function statusAuthorized(header: string | null, token: string): boolean {
-  if (!header?.startsWith("Bearer ") || !token) return false;
-  const want = Buffer.from(token), got = Buffer.from(header.slice(7).trim());
+export function statusAuthorized(header: string | null, token: unknown): boolean {
+  // Zahl statt Text in config.json soll nicht zum Absturz führen
+  const t = typeof token === "string" || typeof token === "number" ? String(token) : "";
+  if (!header?.startsWith("Bearer ") || !t) return false;
+  const want = Buffer.from(t), got = Buffer.from(header.slice(7).trim());
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
@@ -266,6 +268,9 @@ export function tileStatus(repos: string[], plans: Map<string, PlanInfo>, runnin
  * schritt = "fertig/gesamt" der aktuellen Phase, plan = über alle Phasen. Ohne :repo zählt das erste Repo mit Plan.
  */
 export function tileValue(key: string, s: TileStatus): string {
+  // Leere Felder in Heimdall schicken die Vorgaben von Home Assistant: erstes Feld -> Plätze, zweites -> Schritt
+  if (/states\.light/.test(key)) key = /selectattr/.test(key) ? "schritt" : "plaetze";
+  if (!key.trim()) key = "plaetze";
   const [k, sel] = key.trim().toLowerCase().replace(/ä/g, "ae").replace(/ü/g, "ue").split(":", 2) as [string, string?];
   const p = sel ? s.projects.find((x) => x.repo.toLowerCase() === sel || x.name.toLowerCase() === sel) : s.projects[0];
   switch (k) {
@@ -342,6 +347,18 @@ const json = (data: unknown, status = 200) => new Response(JSON.stringify(data),
 });
 
 export function handler(path = CONFIG_PATH) {
+  const inner = handle(path);
+  return async (req: Request): Promise<Response> => {
+    try { return await inner(req); } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:error", path: new URL(req.url).pathname, error: msg.slice(0, 300) }));
+      const hint = e instanceof SyntaxError ? `config.json ist kein gültiges JSON (${msg.slice(0, 120)})` : "Interner Fehler, Details im Log (journalctl -u software-factory)";
+      return new Response(hint, { status: 500, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+  };
+}
+
+function handle(path: string) {
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     if (url.pathname === "/healthz") return new Response("ok");
