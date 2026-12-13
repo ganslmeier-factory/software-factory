@@ -11,6 +11,7 @@ import {
   CONFIG_PATH, STATUS, STEPS, consoleState, factoryLogin, jobDir, listContainers, loadConfig, modelFor,
   readJobFile, readJobJson, type Config, type Phase,
 } from "./main.ts";
+import { ICON_32, ICON_180 } from "./icon.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
   { key: "check", name: "Prüfung", what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
@@ -181,6 +182,11 @@ export function handler(path = CONFIG_PATH) {
   return async (req: Request): Promise<Response> => {
     const url = new URL(req.url);
     if (url.pathname === "/healthz") return new Response("ok");
+    // Icons ohne Anmeldung: Browser holen sie teils ohne Zugangsdaten, und sie verraten nichts
+    const icon = { "/favicon.ico": ICON_32, "/favicon.png": ICON_32, "/apple-touch-icon.png": ICON_180, "/logo.png": ICON_180 }[url.pathname];
+    if (req.method === "GET" && icon) return new Response(Buffer.from(icon, "base64"), {
+      headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" },
+    });
     const cfg = loadConfig(path);
     if (!authorized(req.headers.get("authorization"), cfg.console?.password ?? "")) {
       return new Response("Anmeldung erforderlich", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Factory-Konsole", charset="UTF-8"' } });
@@ -225,6 +231,7 @@ export function startConsole(path = CONFIG_PATH) {
 export const PAGE = /* html */ `<!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Factory · Konsole</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon.png"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 :root{--tiefblau:#0A1949;--tiefblau-invert:#9BB3E5;--cyber-gelb:#FFC700;--signalrot:#C81E2D;--signalrot-invert:#FF6B6B;--taktikgruen:#37503C;--taktikgruen-invert:#89A487;--stahlgrau:#555A64;
 --bg:#FFFFFF;--bg-elevated:#F7F7F2;--bg-sunken:#ECEDEE;--surface:#FFFFFF;--surface-2:#F4F5F7;--fg1:#0A1949;--fg2:#2A2F3A;--fg3:#555A64;--fg4:#8892A4;--border-1:#DDE3ED;--border-2:#C7CFDD;--border-strong:#0A1949;
@@ -234,6 +241,7 @@ export const PAGE = /* html */ `<!doctype html>
 @media (prefers-color-scheme:dark){:root{--bg:#0A1949;--bg-elevated:#0E1F5A;--bg-sunken:#07103A;--surface:#0E1F5A;--surface-2:#14266B;--fg1:#FFFFFF;--fg2:#E0E6F4;--fg3:#9BB3E5;--fg4:#6577A7;--border-1:rgba(155,179,229,.18);--border-2:rgba(155,179,229,.32);--border-strong:#9BB3E5;--accent:#FFC700;--accent-fg:#0A1949;--accent-hover:#FFD636;--signal:#FF6B6B;--success:#89A487}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg2);font:15px/1.5 var(--font-sans)}
 header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 48px 16px;border-bottom:1px solid var(--border-1)}
+.brand{display:flex;align-items:center;gap:16px}.brand img{display:block;width:56px;height:56px}
 .eyebrow{font-size:11px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--fg3);margin:0 0 8px}
 h1{font-size:32px;line-height:1.2;font-weight:700;letter-spacing:-.02em;color:var(--fg1);margin:0}
 h2{font-size:20px;line-height:1.2;font-weight:600;color:var(--fg1);margin:0 0 16px}
@@ -271,7 +279,7 @@ details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
 </style></head>
 <body>
-<header><div><p class="eyebrow">ORRYX · Software Factory</p><h1>Konsole</h1></div><div class="stamp" id="stamp">Lade …</div></header>
+<header><div class="brand"><img src="/logo.png" alt="" width="56" height="56"><div><p class="eyebrow">ORRYX · Software Factory</p><h1>Konsole</h1></div></div><div class="stamp" id="stamp">Lade …</div></header>
 <nav role="tablist">
 <button role="tab" aria-selected="true" data-tab="uebersicht">Übersicht</button>
 <button role="tab" aria-selected="false" data-tab="rollen">Rollen</button>
@@ -287,10 +295,10 @@ details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
-  <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
-  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></details>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
+  <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
+  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></details>
 </section>
 <section id="rollen" hidden>
   <div class="card">

@@ -87,6 +87,10 @@ test("Konsole: HTTP mit Anmeldung, Schutz vor fremden Formularen, Speichern", as
   const auth = { authorization: "Basic " + btoa("factory:pw") };
   assert.equal((await h(new Request("http://x/"))).status, 401);
   assert.equal((await h(new Request("http://x/healthz"))).status, 200);
+  const fav = await h(new Request("http://x/favicon.png"));
+  assert.equal(fav.status, 200);
+  assert.equal(fav.headers.get("content-type"), "image/png");
+  assert.deepEqual([...new Uint8Array(await fav.arrayBuffer()).slice(1, 4)], [0x50, 0x4e, 0x47]);
   const page = await h(new Request("http://x/", { headers: auth }));
   assert.equal(page.status, 200);
   assert.ok((await page.text()).includes("Konsole"));
