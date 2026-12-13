@@ -110,7 +110,7 @@ export function weekStats(metrics: string, now = Date.now()) {
 }
 
 /** Die letzten `n` beendeten Läufe aus metrics.jsonl, neueste zuerst. Grundlage für „Zuletzt beendet“. */
-export function recentRuns(metrics: string, n = 3) {
+export function recentRuns(metrics: string, n = 10) {
   const out: { t: string; repo: string; issue: number; phase: string; mode: string; status: string; seconds: number | null; model: string }[] = [];
   const lines = metrics.split("\n");
   for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
@@ -156,7 +156,7 @@ async function state(cfg: Config) {
       startedAt: j.startedAt,
       minutes: Math.max(0, Math.round((Date.now() - Date.parse(j.startedAt)) / 60000)),
     })),
-    recent: recentRuns(metrics, 3).map((r) => ({
+    recent: recentRuns(metrics, 10).map((r) => ({
       ...r, title: title(r.repo, r.issue)?.title ?? "", url: title(r.repo, r.issue)?.url ?? "",
       statusName: STATUS[r.status]?.name ?? (r.status === "unresolved" ? "Ungeklärt" : r.status),
       ok: r.status !== "failed",
@@ -264,6 +264,9 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
 .btn:hover{background:var(--accent-hover)}.btn:active{transform:scale(.98)}.btn[disabled]{opacity:.5;cursor:default}
 .actions{display:flex;align-items:center;gap:16px;margin-top:24px}
 .msg{font-size:13px}.msg.ok{color:var(--success)}.msg.err{color:var(--signal)}
+details.fold>summary{display:flex;align-items:baseline;gap:16px;cursor:pointer;list-style:none}details.fold>summary::-webkit-details-marker{display:none}
+details.fold>summary::before{content:"▸";color:var(--fg3);transition:transform .15s ease-out}details.fold[open]>summary::before{transform:rotate(90deg)}
+details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:8px}#recent-sum{font-size:13px}
 .stamp{font-size:13px;color:var(--fg3);text-align:right}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
 </style></head>
@@ -284,8 +287,8 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
-  <div class="card"><p class="eyebrow">Zuletzt beendet</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
-  <p class="hint">Die letzten drei abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></div>
+  <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
+  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></details>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
 </section>
@@ -342,6 +345,7 @@ async function loadState(){
     $("#k-dur").textContent=s.stats.buildMinutesAvg!=null?"Umsetzung im Schnitt "+s.stats.buildMinutesAvg+" min":"";
     $("#k-cost").textContent=s.stats.costUsd.toFixed(2)+" $";
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>'<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>').join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
+    $("#recent-sum").textContent=s.recent.length?"Letzter Lauf beendet "+clock(s.recent[0].t)+(s.recent[0].ok?"":" · fehlgeschlagen"):"";
     $("#t-recent").innerHTML=s.recent.length?s.recent.map((r)=>'<tr><td><span class="dot '+(r.ok?"run":"err")+'" style="display:inline-block;margin-right:8px"></span>'+link(r)+'<div class="muted">'+esc(r.title)+'</div></td><td>'+esc(PHASE[r.phase]||r.phase)+'</td><td><span class="pill">'+esc(r.statusName)+'</span></td><td class="mono">'+dur(r.seconds)+'</td><td class="mono">'+esc(clock(r.t))+'</td></tr>').join(""):'<tr><td class="empty">Noch kein Lauf beendet.</td></tr>';
     const row=(i,cls)=>'<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span>'+link({...i,issue:i.number})+' <span class="muted">'+esc(i.title)+'</span></td><td style="text-align:right"><span class="pill">'+esc(i.stageName)+'</span></td></tr>';
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
@@ -381,6 +385,8 @@ $("#save-roles").addEventListener("click",(ev)=>{
   save({model,models,designGate:$("#f-gate").value,designPhase:$("#f-dphase").value==="true"},$("#m-roles"),ev.currentTarget);
 });
 $("#save-ops").addEventListener("click",(ev)=>save({maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value},$("#m-ops"),ev.currentTarget));
+const fold=$("#d-recent");if(localStorage.getItem("fold-recent")==="zu")fold.open=false;
+fold.addEventListener("toggle",()=>localStorage.setItem("fold-recent",fold.open?"auf":"zu"));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
 </script>
