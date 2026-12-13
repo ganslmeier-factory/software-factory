@@ -4,12 +4,12 @@
 // bei jedem Durchlauf neu, ein Neustart ist nicht nötig.
 // Login per HTTP Basic Auth: Nutzer "factory", Passwort aus config.console.password.
 
-import { readdirSync, readFileSync, renameSync, rmSync, writeFileSync, chmodSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, chmodSync } from "node:fs";
 import { dirname, basename, join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import {
   CONFIG_PATH, STATUS, STEPS, consoleState, factoryLogin, jobDir, listContainers, loadConfig, modelFor,
-  readJobFile, readJobJson, type Config, type Phase,
+  readJobFile, readJobJson, redact, type Config, type Phase,
 } from "./main.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
 
@@ -124,6 +124,30 @@ export function recentRuns(metrics: string, n = 10) {
   return out;
 }
 
+/** Was ein laufender Job zuletzt getan hat, aus seinem claude.jsonl (stream-json von Claude Code). Neueste Schritte zuerst. */
+export function jobActivity(stream: string, n = 15) {
+  const steps: { kind: "tool" | "note"; tool?: string; text: string }[] = [];
+  const edited = new Set<string>();
+  let toolCalls = 0;
+  for (const line of stream.split("\n")) {
+    let ev: any;
+    try { ev = JSON.parse(line); } catch { continue; }
+    if (ev?.type !== "assistant" || !Array.isArray(ev.message?.content)) continue;
+    for (const c of ev.message.content) {
+      if (c?.type === "tool_use") {
+        toolCalls++;
+        const i = c.input ?? {};
+        if (["Edit", "Write", "MultiEdit", "NotebookEdit"].includes(c.name) && typeof i.file_path === "string") edited.add(i.file_path);
+        const target = i.command ?? i.file_path ?? i.pattern ?? i.url ?? i.description ?? i.prompt ?? "";
+        steps.push({ kind: "tool", tool: String(c.name ?? "?"), text: redact(String(target).replace(/\s+/g, " ").trim().slice(0, 160)) });
+      } else if (c?.type === "text" && typeof c.text === "string" && c.text.trim()) {
+        steps.push({ kind: "note", text: redact(c.text.replace(/\s+/g, " ").trim().slice(0, 200)) });
+      }
+    }
+  }
+  return { toolCalls, edited: edited.size, steps: steps.slice(-n).reverse() };
+}
+
 // ---------- Zugriff ----------
 
 export function authorized(header: string | null, password: string): boolean {
@@ -150,13 +174,18 @@ async function state(cfg: Config) {
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
     slots: { total: cfg.maxParallel, used: jobs.length },
-    running: jobs.map((j) => ({
+    running: jobs.map((j) => {
+      const dir = jobDir(cfg, j.repo, j.issue);
+      let lastActivityAt = "";
+      try { lastActivityAt = statSync(join(dir, "claude.jsonl")).mtime.toISOString(); } catch {}
+      return {
       repo: j.repo, issue: j.issue, title: title(j.repo, j.issue)?.title ?? "", url: title(j.repo, j.issue)?.url ?? "",
       phase: j.phase, mode: j.mode, model: j.model ?? modelFor(cfg, j.phase),
-      step: STEPS[readJobJson(join(jobDir(cfg, j.repo, j.issue), "status.json"), 10_000)?.step ?? ""] ?? "",
+      step: STEPS[readJobJson(join(dir, "status.json"), 10_000)?.step ?? ""] ?? "",
       startedAt: j.startedAt,
       minutes: Math.max(0, Math.round((Date.now() - Date.parse(j.startedAt)) / 60000)),
-    })),
+      lastActivityAt, activity: jobActivity(readJobFile(join(dir, "claude.jsonl"), 5_000_000) ?? ""),
+    }; }),
     recent: recentRuns(metrics, 10).map((r) => ({
       ...r, title: title(r.repo, r.issue)?.title ?? "", url: title(r.repo, r.issue)?.url ?? "",
       statusName: STATUS[r.status]?.name ?? (r.status === "unresolved" ? "Ungeklärt" : r.status),
@@ -275,6 +304,10 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
 details.fold>summary{display:flex;align-items:baseline;gap:16px;cursor:pointer;list-style:none}details.fold>summary::-webkit-details-marker{display:none}
 details.fold>summary::before{content:"▸";color:var(--fg3);transition:transform .15s ease-out}details.fold[open]>summary::before{transform:rotate(90deg)}
 details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:8px}#recent-sum{font-size:13px}
+tr.sub td{padding-top:0}#t-run tr:has(+tr.sub) td{border-bottom:0}
+.warn{color:var(--signal)}ol.steps{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
+ol.steps li{padding:4px 0;border-bottom:1px solid var(--border-1);font-size:13px;overflow-wrap:anywhere}ol.steps li:first-child{font-weight:600}
+ol.steps .tool{display:inline-block;min-width:72px;color:var(--fg3)}ol.steps li.note{color:var(--fg3);font-style:italic}
 .stamp{font-size:13px;color:var(--fg3);text-align:right}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
 </style></head>
@@ -298,7 +331,7 @@ details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
   <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
-  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></details>
+  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird. Bei einem laufenden Job zeigt „Letzte Aktion vor …“ ab 10 Minuten Stillstand rot.</p></details>
 </section>
 <section id="rollen" hidden>
   <div class="card">
@@ -352,7 +385,13 @@ async function loadState(){
     $("#k-acc").textContent=s.stats.acceptTotal?s.stats.acceptPassed+" / "+s.stats.acceptTotal:"–";
     $("#k-dur").textContent=s.stats.buildMinutesAvg!=null?"Umsetzung im Schnitt "+s.stats.buildMinutesAvg+" min":"";
     $("#k-cost").textContent=s.stats.costUsd.toFixed(2)+" $";
-    $("#t-run").innerHTML=s.running.length?s.running.map((j)=>'<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>').join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
+    const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
+    const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
+    $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
+      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
+      +'<tr class="sub"><td colspan="4"><details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
+      +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
+      +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
     $("#recent-sum").textContent=s.recent.length?"Letzter Lauf beendet "+clock(s.recent[0].t)+(s.recent[0].ok?"":" · fehlgeschlagen"):"";
     $("#t-recent").innerHTML=s.recent.length?s.recent.map((r)=>'<tr><td><span class="dot '+(r.ok?"run":"err")+'" style="display:inline-block;margin-right:8px"></span>'+link(r)+'<div class="muted">'+esc(r.title)+'</div></td><td>'+esc(PHASE[r.phase]||r.phase)+'</td><td><span class="pill">'+esc(r.statusName)+'</span></td><td class="mono">'+dur(r.seconds)+'</td><td class="mono">'+esc(clock(r.t))+'</td></tr>').join(""):'<tr><td class="empty">Noch kein Lauf beendet.</td></tr>';
     const row=(i,cls)=>'<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span>'+link({...i,issue:i.number})+' <span class="muted">'+esc(i.title)+'</span></td><td style="text-align:right"><span class="pill">'+esc(i.stageName)+'</span></td></tr>';

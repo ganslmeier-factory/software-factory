@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyConfigUpdate, authorized, handler, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
+import { applyConfigUpdate, authorized, handler, jobActivity, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -77,6 +77,23 @@ test("Konsole: letzte beendete Läufe, neueste zuerst", () => {
   assert.equal(r[2].status, "failed");
   assert.equal(r[0].seconds, 300);
   assert.deepEqual(recentRuns(""), []);
+});
+
+test("Konsole: Schritte eines laufenden Jobs aus claude.jsonl", () => {
+  const a = (content: any[]) => JSON.stringify({ type: "assistant", message: { content } });
+  const text = [JSON.stringify({ type: "system", subtype: "init" }),
+    a([{ type: "text", text: "Ich lese zuerst die Spec." }, { type: "tool_use", name: "Read", input: { file_path: "spec/requirements.md" } }]),
+    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "…" }] } }),
+    a([{ type: "tool_use", name: "Edit", input: { file_path: "src/a.ts" } }, { type: "tool_use", name: "Write", input: { file_path: "src/a.ts" } }]),
+    a([{ type: "tool_use", name: "Bash", input: { command: "GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz123 npm\n test" } }]), "kaputt"].join("\n");
+  const r = jobActivity(text, 3);
+  assert.equal(r.toolCalls, 4);
+  assert.equal(r.edited, 1);
+  assert.equal(r.steps.length, 3);
+  assert.equal(r.steps[0].tool, "Bash");
+  assert.ok(!r.steps[0].text.includes("ghp_"));
+  assert.ok(r.steps[0].text.endsWith("npm test"));
+  assert.equal(jobActivity(text).steps.at(-1)?.kind, "note");
 });
 
 test("Konsole: HTTP mit Anmeldung, Schutz vor fremden Formularen, Speichern", async () => {
