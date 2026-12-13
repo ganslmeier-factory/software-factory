@@ -8,12 +8,12 @@ import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 import { dirname, basename, join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import {
-  CONFIG_PATH, STATUS, STEPS, consoleState, factoryLogin, jobDir, listContainers, loadConfig, modelFor,
+  CONFIG_PATH, NIGHTLY_DIR, NIGHTLY_LABEL, STATUS, STEPS, consoleState, nightlyFile, factoryLogin, jobDir, listContainers, loadConfig, modelFor,
   readJobFile, readJobJson, redact, type Config, type Phase,
 } from "./main.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
-import type { ConsoleIssue, PlanInfo } from "./main.ts";
+import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
   { key: "check", name: "Prüfung", what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
@@ -150,6 +150,41 @@ export function jobActivity(stream: string, n = 15) {
   return { toolCalls, edited: edited.size, steps: steps.slice(-n).reverse() };
 }
 
+// ---------- Nächtliche Testläufe ----------
+
+/** Älter als das ist der letzte Start eines täglichen Laufs verdächtig (Cron aus, Server war aus). */
+export const NIGHTLY_STALE_HOURS = 26;
+
+/**
+ * Letzter nächtlicher Lauf je Repo aus der Status-Datei des Cronjobs, dazu die offenen Issues mit Label "nightly".
+ * Ein Repo ohne Status-Datei hat keinen Nightly und erscheint nicht.
+ */
+export function nightlyView(dir: string, repos: string[], issues: Map<string, NightlyIssue[]>, now = Date.now()) {
+  const out = [];
+  for (const repo of repos) {
+    const raw = readJobFile(nightlyFile(dir, repo), 20_000);
+    if (raw === null) continue;
+    let s: any = null;
+    try { s = JSON.parse(raw); } catch {}
+    const repoUrl = `https://github.com/${repo}`;
+    const open = (issues.get(repo) ?? []).map((i) => ({ number: Number(i.number) || 0, title: String(i.title ?? ""), url: String(i.url ?? "") }));
+    const base = { repo, openIssues: open, issuesUrl: `${repoUrl}/issues?q=${encodeURIComponent(`is:issue is:open label:${NIGHTLY_LABEL}`)}` };
+    if (!s || typeof s !== "object") { out.push({ ...base, name: "Nightly", state: "unknown", startedAt: "", finishedAt: "", exitCode: null, summary: "Status-Datei nicht lesbar", issueUrl: "", log: "", stale: false }); continue; }
+    const str = (v: unknown) => typeof v === "string" ? v : "";
+    const startedAt = Number.isFinite(Date.parse(str(s.startedAt))) ? str(s.startedAt) : "";
+    const finishedAt = Number.isFinite(Date.parse(str(s.finishedAt))) ? str(s.finishedAt) : "";
+    const state = ["running", "passed", "failed"].includes(s.state) ? s.state : "unknown";
+    const issueUrl = /^https:\/\/github\.com\//.test(str(s.issueUrl)) ? str(s.issueUrl) : "";
+    out.push({
+      ...base, name: str(s.name).slice(0, 80) || "Nightly", state, startedAt, finishedAt,
+      exitCode: Number.isInteger(s.exitCode) ? s.exitCode : null, summary: redact(str(s.summary).slice(0, 200)),
+      issueUrl, log: str(s.log).slice(0, 200),
+      stale: !startedAt || now - Date.parse(startedAt) > NIGHTLY_STALE_HOURS * 3600_000,
+    });
+  }
+  return out;
+}
+
 // ---------- Abarbeitungsplan ----------
 
 /**
@@ -224,6 +259,7 @@ async function state(cfg: Config) {
       .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
     projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy)),
+    nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues),
     stats: weekStats(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
@@ -365,6 +401,8 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   </div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
+  <div class="card" id="c-nightly" hidden><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
+  <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
@@ -436,6 +474,13 @@ async function loadState(){
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
     $("#t-wait").innerHTML=wait.length?wait.map((i)=>row(i,"")).join(""):'<tr><td class="empty">Keine Warteschlange.</td></tr>';
+    const NRES={passed:["Bestanden","run"],failed:["Fehlgeschlagen","err"],running:["Läuft","you"],unknown:["Unbekannt",""]};
+    $("#c-nightly").hidden=!(s.nightly||[]).length;
+    $("#t-nightly").innerHTML=(s.nightly||[]).map((n)=>{const [label,cls]=NRES[n.state]||NRES.unknown,dauer=n.startedAt&&n.finishedAt?dur(Math.round((Date.parse(n.finishedAt)-Date.parse(n.startedAt))/1000)):"";
+      return '<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(n.repo.split("/")[1])+'</strong><div class="muted">'+esc(n.name)+'</div></td>'
+        +'<td><span class="pill">'+esc(label)+'</span>'+(n.summary?'<div class="muted mono" style="font-size:13px">'+esc(n.summary)+'</div>':'')+(n.issueUrl?'<div><a href="'+esc(n.issueUrl)+'" target="_blank" rel="noopener">Issue dieses Laufs</a></div>':'')+'</td>'
+        +'<td class="mono'+(n.stale?" warn":"")+'" title="'+esc(n.log?"Log: "+n.log:"")+'">'+(n.startedAt?esc(clock(n.finishedAt||n.startedAt)):"–")+(dauer?'<div class="muted">'+dauer+'</div>':'')+(n.stale?'<div>überfällig</div>':'')+'</td>'
+        +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("");
     const openProj=new Set([...document.querySelectorAll("#projects details[open]")].map((d)=>d.dataset.key));
     const firstLoad=!$("#projects details");
     const SYM={done:"✓",doing:"●",open:"○",blocked:"!"};

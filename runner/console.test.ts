@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyConfigUpdate, authorized, handler, jobActivity, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
+import { applyConfigUpdate, authorized, handler, jobActivity, nightlyView, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -125,4 +125,31 @@ test("Konsole: HTTP mit Anmeldung, Schutz vor fremden Formularen, Speichern", as
   assert.equal(st.recent.length, 1);
   assert.equal(st.recent[0].statusName, "Fehlgeschlagen");
   assert.equal(st.recent[0].ok, false);
+});
+
+test("Konsole: Nightly aus Status-Datei, offene Issues, überfällig", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-nightly-"));
+  const now = Date.parse("2026-12-14T08:00:00Z");
+  writeFileSync(join(dir, "ganslmeier_praxis-pbx.json"), JSON.stringify({
+    name: "SIPp-Suite (voll)", repo: "ganslmeier/Praxis-PBX", state: "failed", startedAt: "2026-12-14T02:30:01+01:00",
+    finishedAt: "2026-12-14T02:44:10+01:00", exitCode: 1, summary: "2 failed, 118 passed in 812.34s", image: "x", log: "/var/log/x.log",
+    issueUrl: "https://github.com/ganslmeier/Praxis-PBX/issues/77",
+  }));
+  writeFileSync(join(dir, "a_alt.json"), JSON.stringify({ state: "passed", startedAt: "2026-12-12T02:30:00Z", finishedAt: "2026-12-12T02:40:00Z", issueUrl: "javascript:alert(1)" }));
+  writeFileSync(join(dir, "a_kaputt.json"), "{halb");
+  const issues = new Map([["ganslmeier/Praxis-PBX", [{ number: 77, title: "Nightly SIPp: Fehler am 2026-12-14", url: "https://github.com/ganslmeier/Praxis-PBX/issues/77", createdAt: "" }]]]);
+  const v = nightlyView(dir, ["ganslmeier/Praxis-PBX", "a/alt", "a/kaputt", "a/ohne"], issues, now);
+  assert.equal(v.length, 3); // Repo ohne Status-Datei fehlt
+  const [pbx, alt, kaputt] = v;
+  assert.equal(pbx.state, "failed");
+  assert.equal(pbx.exitCode, 1);
+  assert.equal(pbx.stale, false);
+  assert.equal(pbx.openIssues.length, 1);
+  assert.equal(pbx.issueUrl, "https://github.com/ganslmeier/Praxis-PBX/issues/77");
+  assert.match(pbx.issuesUrl, /label%3Anightly/);
+  assert.equal(alt.state, "passed");
+  assert.equal(alt.stale, true);
+  assert.equal(alt.issueUrl, ""); // nur GitHub-Links
+  assert.deepEqual(alt.openIssues, []);
+  assert.equal(kaputt.state, "unknown");
 });

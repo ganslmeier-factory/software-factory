@@ -84,7 +84,18 @@ export const factoryLogin = () => FACTORY_LOGIN;
 export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string };
 /** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
 export type PlanInfo = { state: "ok" | "missing" | "error"; plan?: Plan; url?: string; error?: string; checkedAt: string };
-export const consoleState = { issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), lastTickAt: "", lastError: "" };
+export const consoleState = {
+  issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), nightlyIssues: new Map<string, NightlyIssue[]>(),
+  lastTickAt: "", lastError: "",
+};
+
+// ---------- Nächtliche Testläufe ----------
+// Ein Cronjob des Zielrepos (z. B. scripts/sipp-nightly.sh in Praxis-PBX) schreibt seinen Stand nach
+// NIGHTLY_DIR/<owner>_<repo>.json. Die Konsole zeigt ihn an; offene Issues mit Label "nightly" holt der Runner.
+export const NIGHTLY_DIR = process.env.FACTORY_NIGHTLY_DIR ?? "/var/lib/factory-nightly";
+export const NIGHTLY_LABEL = "nightly";
+export type NightlyIssue = { number: number; title: string; url: string; createdAt: string };
+export const nightlyFile = (dir: string, repo: string) => join(dir, `${repo.replace("/", "_").toLowerCase()}.json`);
 
 function log(event: string, data: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ t: new Date().toISOString(), event, ...data }));
@@ -912,6 +923,12 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   }
 
   consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new" })));
+  if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
+    try {
+      consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",
+        "--json", "number,title,url,createdAt", "--limit", "20"])));
+    } catch (e) { log("nightly:error", { repo, error: String(e) }); }
+  } else consoleState.nightlyIssues.delete(repo);
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
 }
 
@@ -939,6 +956,7 @@ async function tick(cfg: Config) {
 
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
   for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
+  for (const r of consoleState.nightlyIssues.keys()) if (!cfg.repos.includes(r)) consoleState.nightlyIssues.delete(r);
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
     try { await tickRepo(cfg, repo, containers, slots); }
