@@ -89,6 +89,7 @@ export function publicConfig(c: Record<string, any>) {
   const out = structuredClone(c);
   if (out.preview?.password) out.preview.password = "***";
   if (out.console?.password) out.console.password = "***";
+  if (out.console?.statusToken) out.console.statusToken = "***";
   return out;
 }
 
@@ -222,9 +223,76 @@ export function authorized(header: string | null, password: string): boolean {
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
+/** Lesezugriff für Dashboards (Heimdall): eigenes Token als Bearer, damit das Konsolen-Passwort dort nicht liegen muss. */
+export function statusAuthorized(header: string | null, token: string): boolean {
+  if (!header?.startsWith("Bearer ") || !token) return false;
+  const want = Buffer.from(token), got = Buffer.from(header.slice(7).trim());
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+// ---------- Kachel-Status (Heimdall & Co.) ----------
+
+type TileProject = { repo: string; name: string; phase: string | null; done: number; total: number; phaseDone: number; phaseTotal: number };
+export type TileStatus = {
+  at: string; slots: { used: number; total: number; text: string };
+  running: { repo: string; issue: number }[];
+  projects: TileProject[];
+  week: { runs: number; failed: number; questions: number };
+};
+
+/** Schlanker Status für Dashboard-Kacheln. Kein Titel, kein Link, keine Konfiguration. */
+export function tileStatus(repos: string[], plans: Map<string, PlanInfo>, running: { repo: string; issue: number }[], maxParallel: number, metrics: string, now = Date.now()): TileStatus {
+  const projects: TileProject[] = [];
+  for (const repo of repos) {
+    const info = plans.get(repo);
+    if (!info || info.state !== "ok" || !info.plan) continue;
+    const phase = info.plan.phases.find((p) => p.current) ?? null;
+    const all = progress(info.plan.phases.flatMap((p) => p.steps));
+    const cur = phase ? progress(phase.steps) : all;
+    projects.push({ repo, name: repo.split("/")[1] ?? repo, phase: phase?.title ?? null, done: all.done, total: all.total, phaseDone: cur.done, phaseTotal: cur.total });
+  }
+  const w = weekStats(metrics, now);
+  return {
+    at: new Date(now).toISOString(),
+    slots: { used: running.length, total: maxParallel, text: `${running.length}/${maxParallel}` },
+    running: running.map((r) => ({ repo: r.repo, issue: r.issue })),
+    projects, week: { runs: w.runs, failed: w.failed, questions: w.questions },
+  };
+}
+
+/**
+ * Ein Wert als kurzer Text für eine Kachel. Schlüssel (Groß/klein egal):
+ * plaetze, laufend, laeufe, fehler, rueckfragen, schritt[:repo], phase[:repo], plan[:repo].
+ * schritt = "fertig/gesamt" der aktuellen Phase, plan = über alle Phasen. Ohne :repo zählt das erste Repo mit Plan.
+ */
+export function tileValue(key: string, s: TileStatus): string {
+  const [k, sel] = key.trim().toLowerCase().replace(/ä/g, "ae").replace(/ü/g, "ue").split(":", 2) as [string, string?];
+  const p = sel ? s.projects.find((x) => x.repo.toLowerCase() === sel || x.name.toLowerCase() === sel) : s.projects[0];
+  switch (k) {
+    case "plaetze": case "slots": return s.slots.text;
+    case "laufend": case "running": return String(s.slots.used);
+    case "laeufe": case "runs": return String(s.week.runs);
+    case "fehler": case "failed": return String(s.week.failed);
+    case "rueckfragen": case "questions": return String(s.week.questions);
+    case "schritt": case "step": return p ? `${p.phaseDone}/${p.phaseTotal}` : "–";
+    case "plan": return p ? `${p.done}/${p.total}` : "–";
+    case "phase": return p?.phase ?? "–";
+    default: return "?";
+  }
+}
+
+const escHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
 // ---------- Server ----------
 
 const HUMAN = new Set(["question", "rejected", "design_review", "review", "failed"]);
+
+async function tile(cfg: Config): Promise<TileStatus> {
+  let jobs: Awaited<ReturnType<typeof listContainers>> = [];
+  try { jobs = (await listContainers()).filter((c) => c.running); } catch {}
+  const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
+  return tileStatus(cfg.repos, consoleState.plans, jobs, cfg.maxParallel, metrics);
+}
 
 async function state(cfg: Config) {
   let jobs: Awaited<ReturnType<typeof listContainers>> = [];
@@ -283,6 +351,25 @@ export function handler(path = CONFIG_PATH) {
       headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" },
     });
     const cfg = loadConfig(path);
+    // Lesende Status-Schnittstelle für Dashboards: Token (Bearer) oder Konsolen-Login.
+    // /api/ und POST /api/template sprechen das Protokoll von Home Assistant, damit Heimdall die
+    // Kachel mit seiner Enhanced App "HomeAssistant" füllen kann, ohne eigene App.
+    const isStatus = (req.method === "GET" && (url.pathname === "/api/status" || url.pathname === "/api/"))
+      || (req.method === "POST" && url.pathname === "/api/template");
+    if (isStatus) {
+      const h = req.headers.get("authorization");
+      if (!statusAuthorized(h, cfg.console?.statusToken ?? "") && !authorized(h, cfg.console?.password ?? "")) {
+        return json({ message: "Token fehlt oder falsch" }, 401);
+      }
+      if (url.pathname === "/api/") return json({ message: "API running." });
+      const s = await tile(cfg);
+      if (url.pathname === "/api/status") return json(s);
+      let body: any = {};
+      try { body = await req.json(); } catch {}
+      const text = tileValue(typeof body?.template === "string" ? body.template.slice(0, 100) : "", s);
+      // Heimdall setzt den Text ungefiltert ins HTML
+      return new Response(escHtml(text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
     if (!authorized(req.headers.get("authorization"), cfg.console?.password ?? "")) {
       return new Response("Anmeldung erforderlich", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Factory-Konsole", charset="UTF-8"' } });
     }

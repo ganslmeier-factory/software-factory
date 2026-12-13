@@ -158,6 +158,27 @@ Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.t
 "console": { "port": 8088, "password": "<langes Passwort>" }
 ```
 
+**Dashboard-Kachel (Heimdall).** Mit `console.statusToken` (eigenes, langes Token, nicht das Konsolen-Passwort) liefert die Konsole einen lesenden Status, ohne Zugriff auf Einstellungen:
+
+- `GET /api/status` mit `Authorization: Bearer <statusToken>`: JSON mit Plätzen, laufenden Jobs, Plan-Fortschritt je Projekt und Wochenzahlen.
+- `POST /api/template` mit `{"template": "<schlüssel>"}`: ein kurzer Text. Das ist das Protokoll von Home Assistant, darum füllt Heimdalls Enhanced App **HomeAssistant** die Kachel ohne eigene App.
+
+| Schlüssel | Wert | Beispiel |
+|---|---|---|
+| `plaetze` | belegte/alle Plätze | `0/2` |
+| `schritt` | fertige/alle Schritte der aktuellen Phase | `5/11` |
+| `plan` | fertige/alle Schritte über alle Phasen | `5/18` |
+| `phase` | Name der aktuellen Phase | `S0 Labor` |
+| `laufend`, `laeufe`, `fehler`, `rueckfragen` | laufende Jobs, Läufe/Fehler/Rückfragen der letzten 7 Tage | `1` |
+
+Ohne Zusatz zählt das erste Repo mit Plan, `schritt:Praxis-PBX` wählt ein bestimmtes.
+
+Einrichtung in Heimdall: Anwendung hinzufügen, Typ *HomeAssistant*, URL `http://<server>:8088`, Access token = `statusToken`, *First stat title* `Plätze`, *First stat template* `plaetze`, *Second stat title* `Schritt`, *Second stat template* `schritt`. Name, Farbe und Icon frei (Icon: `http://<server>:8088/logo.png` herunterladen und hochladen).
+
+```json
+"console": { "port": 8088, "password": "<langes Passwort>", "statusToken": "<anderes langes Token>" }
+```
+
 Nach dem Update `./scripts/add-repo.sh <repo>` erneut ausführen, damit die Labels für Design und `design-ok` angelegt werden.
 
 ## Lizenz
