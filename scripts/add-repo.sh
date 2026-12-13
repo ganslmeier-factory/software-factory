@@ -69,4 +69,7 @@ fi
 if [ "$NEW_BOARD" = 1 ] && systemctl is-active --quiet software-factory 2>/dev/null; then
   systemctl restart software-factory && echo "Runner neu gestartet, die Spalten erscheinen in wenigen Sekunden."
 fi
+if ! gh api "repos/$REPO/contents/PLAN.md" --jq .name >/dev/null 2>&1; then
+  echo "Hinweis: $REPO hat noch keine PLAN.md (Abarbeitungsplan). Ohne sie nimmt die Factory dort keine neuen Issues an, siehe README."
+fi
 echo "Fertig. Die Factory übernimmt Issues mit Label 'factory' in $REPO ab der nächsten Minute."

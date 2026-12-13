@@ -12,6 +12,8 @@ import {
   readJobFile, readJobJson, redact, type Config, type Phase,
 } from "./main.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
+import { PLAN_FILE, progress } from "./plan.ts";
+import type { ConsoleIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
   { key: "check", name: "Prüfung", what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
@@ -148,6 +150,33 @@ export function jobActivity(stream: string, n = 15) {
   return { toolCalls, edited: edited.size, steps: steps.slice(-n).reverse() };
 }
 
+// ---------- Abarbeitungsplan ----------
+
+/**
+ * Plan eines Repos für die Konsole: Phasen mit Fortschritt, je Schritt Link aufs Issue und, solange die Factory
+ * das Issue bearbeitet, dessen aktueller Status. Der Status aus PLAN.md bleibt maßgeblich für fertig/offen.
+ */
+export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>) {
+  const repoUrl = `https://github.com/${repo}`;
+  if (!info || info.state !== "ok" || !info.plan) {
+    return { repo, repoUrl, state: info?.state ?? "error", error: info?.error ?? "", planUrl: "", title: "", phases: [], current: null, done: 0, total: 0 };
+  }
+  const phases = info.plan.phases.map((p) => ({
+    title: p.title, current: p.current, ...progress(p.steps),
+    steps: p.steps.map((s) => {
+      const live = s.issue ? issues.find((i) => i.repo === repo && i.number === s.issue) : undefined;
+      return {
+        ...s, issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
+        live: running.has(`${repo}#${s.issue}`) ? "Läuft" : live ? (STATUS[live.stage]?.name ?? live.stage) : "",
+        liveHuman: !!live && HUMAN.has(live.stage),
+      };
+    }),
+  }));
+  const current = phases.find((p) => p.current) ?? null;
+  const all = progress(info.plan.phases.flatMap((p) => p.steps));
+  return { repo, repoUrl, state: "ok", error: "", planUrl: info.url ?? `${repoUrl}/blob/HEAD/${PLAN_FILE}`, title: info.plan.title, phases, current: current?.title ?? null, ...all };
+}
+
 // ---------- Zugriff ----------
 
 export function authorized(header: string | null, password: string): boolean {
@@ -194,6 +223,7 @@ async function state(cfg: Config) {
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
+    projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy)),
     stats: weekStats(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
@@ -308,6 +338,12 @@ tr.sub td{padding-top:0}#t-run tr:has(+tr.sub) td{border-bottom:0}
 .warn{color:var(--signal)}ol.steps{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
 ol.steps li{padding:4px 0;border-bottom:1px solid var(--border-1);font-size:13px;overflow-wrap:anywhere}ol.steps li:first-child{font-weight:600}
 ol.steps .tool{display:inline-block;min-width:72px;color:var(--fg3)}ol.steps li.note{color:var(--fg3);font-style:italic}
+ul.plan{list-style:none;margin:0 0 8px;padding:0}ul.plan li{display:flex;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--border-1);font-size:14px}ul.plan li:last-child{border-bottom:0}
+ul.plan .st{flex:0 0 18px;text-align:center;font-weight:700;color:var(--fg4)}ul.plan .done .st{color:var(--success)}ul.plan .doing .st{color:var(--fg1)}ul.plan .blocked .st{color:var(--signal)}
+ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(--fg1)}ul.plan .tx{flex:1}ul.plan .ref{white-space:nowrap}
+.proj{border-top:1px solid var(--border-1);padding:12px 0}.proj:first-of-type{border-top:0;padding-top:0}
+.proj>summary{flex-wrap:wrap}.proj .pname{font-weight:700;color:var(--fg1)}.proj .pbar{flex:0 0 120px;align-self:center}
+.phase{margin:8px 0 0 26px}.phase>summary{font-size:13px;font-weight:600;color:var(--fg2)}.phase .eyebrow{color:var(--fg1)}
 .stamp{font-size:13px;color:var(--fg3);text-align:right}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
 </style></head>
@@ -327,6 +363,8 @@ ol.steps .tool{display:inline-block;min-width:72px;color:var(--fg3)}ol.steps li.
     <div class="tile"><div class="l">Abnahme bestanden</div><div class="v" id="k-acc">–</div><div class="s" id="k-dur"></div></div>
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
+  <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
+  <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
@@ -398,6 +436,24 @@ async function loadState(){
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
     $("#t-wait").innerHTML=wait.length?wait.map((i)=>row(i,"")).join(""):'<tr><td class="empty">Keine Warteschlange.</td></tr>';
+    const openProj=new Set([...document.querySelectorAll("#projects details[open]")].map((d)=>d.dataset.key));
+    const firstLoad=!$("#projects details");
+    const SYM={done:"✓",doing:"●",open:"○",blocked:"!"};
+    const step=(r,x)=>'<li class="'+x.status+'"><span class="st">'+SYM[x.status]+'</span><span class="tx">'+esc(x.text)+'</span>'
+      +(x.live?'<span class="pill"><span class="dot '+(x.liveHuman?"you":"run")+'"></span>'+esc(x.live)+'</span>':'')
+      +(x.issue?'<a class="ref mono" href="'+esc(x.issueUrl)+'" target="_blank" rel="noopener">#'+x.issue+'</a>':'')+'</li>';
+    const phase=(r,p)=>{const key=r.repo+"|"+p.title,open=firstLoad?p.current:openProj.has(key);
+      return '<details class="fold phase" data-key="'+esc(key)+'"'+(open?" open":"")+'><summary><span class="eyebrow">'+esc(p.title||"Schritte")+(p.current?" · aktuell":"")+'</span><span class="muted">'+p.done+' von '+p.total+' fertig</span></summary>'
+        +(p.steps.length?'<ul class="plan">'+p.steps.map((x)=>step(r,x)).join("")+'</ul>':'<p class="empty">Noch keine Schritte.</p>')+'</details>';};
+    $("#projects").innerHTML=s.projects.length?s.projects.map((r)=>{const name=r.repo.split("/")[1],key=r.repo,open=firstLoad||openProj.has(key);
+      if(r.state!=="ok")return '<div class="proj"><span class="dot '+(r.state==="missing"?"err":"")+'" style="display:inline-block;margin-right:8px"></span><a class="pname" href="'+esc(r.repoUrl)+'" target="_blank" rel="noopener">'+esc(name)+'</a> '
+        +(r.state==="missing"?'<span class="warn">Kein PLAN.md im Repo. Die Factory nimmt hier keine neuen Issues an.</span>':'<span class="muted">Plan gerade nicht lesbar'+(r.error?": "+esc(r.error):"")+'</span>')+'</div>';
+      const cur=r.phases.find((p)=>p.current);
+      return '<details class="fold proj" data-key="'+esc(key)+'"'+(open?" open":"")+'><summary><a class="pname" href="'+esc(r.repoUrl)+'" target="_blank" rel="noopener">'+esc(name)+'</a>'
+        +'<span>'+(cur?'Phase <strong style="color:var(--fg1)">'+esc(cur.title)+'</strong> · '+cur.done+' von '+cur.total+' Schritten fertig':'Alle Schritte fertig')+'</span>'
+        +'<span class="pbar bar"><i style="width:'+(cur&&cur.total?Math.round(100*cur.done/cur.total):100)+'%"></i></span>'
+        +'<a class="muted" href="'+esc(r.planUrl)+'" target="_blank" rel="noopener">PLAN.md</a></summary>'
+        +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
     $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;

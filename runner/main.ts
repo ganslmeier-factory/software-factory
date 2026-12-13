@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
+import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 
 export type Config = {
   repos: string[];
@@ -81,7 +82,9 @@ export const factoryLogin = () => FACTORY_LOGIN;
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
 export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string };
-export const consoleState = { issues: new Map<string, ConsoleIssue[]>(), lastTickAt: "", lastError: "" };
+/** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
+export type PlanInfo = { state: "ok" | "missing" | "error"; plan?: Plan; url?: string; error?: string; checkedAt: string };
+export const consoleState = { issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), lastTickAt: "", lastError: "" };
 
 function log(event: string, data: Record<string, unknown> = {}) {
   console.log(JSON.stringify({ t: new Date().toISOString(), event, ...data }));
@@ -210,6 +213,29 @@ export function lastFactoryMarker(issue: Issue): { status: string; phase?: Phase
     if (m) return { status: m[1], phase: m[2] as Phase | undefined };
   }
   return null;
+}
+
+/** Wartet das Issue darauf, dass das Repo eine PLAN.md bekommt? (letzter Factory-Kommentar ist der Plan-Hinweis) */
+export function waitsForPlan(issue: Issue): boolean {
+  for (let i = issue.comments.length - 1; i >= 0; i--) {
+    if (isFactoryComment(issue.comments[i])) return issue.comments[i].body.includes(NO_PLAN_TAG);
+  }
+  return false;
+}
+
+/** PLAN.md aus dem Standard-Branch lesen. Nur ein sicheres "nicht vorhanden" (404) zählt als fehlend. */
+async function fetchPlan(repo: string): Promise<PlanInfo> {
+  const checkedAt = new Date().toISOString();
+  try {
+    const f = JSON.parse(await gh(["api", `repos/${repo}/contents/${PLAN_FILE}`]));
+    if (f?.type !== "file" || typeof f.content !== "string") return { state: "missing", checkedAt };
+    const md = Buffer.from(f.content, f.encoding === "base64" ? "base64" : "utf8").toString("utf8");
+    return { state: "ok", plan: parsePlan(md), url: typeof f.html_url === "string" ? f.html_url : undefined, checkedAt };
+  } catch (e) {
+    const msg = String(e);
+    if (/Not Found|HTTP 404/.test(msg)) return { state: "missing", checkedAt };
+    return { state: "error", error: msg.slice(0, 200), checkedAt };
+  }
 }
 
 /** Wie oft die Abnahme seit der letzten Freigabe bzw. dem letzten Review zurückgegeben hat. */
@@ -341,6 +367,11 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   }).join("\n\n");
   const designSeparate = cfg.designPhase !== false;
   const gate = cfg.designGate ?? "spec";
+  const plan = phase === "check"
+    ? ` Das Repo hat einen Abarbeitungsplan in \`${PLAN_FILE}\`. Nenne im Prüfbericht den Plan-Schritt, zu dem das Issue gehört (z. B. „Plan-Schritt: L6“). Passt keiner, schlage einen neuen Schritt vor. \`${PLAN_FILE}\` änderst du in der Prüfung nicht.`
+    : phase === "build"
+      ? ` Gehört das Issue zu einem Schritt in \`${PLAN_FILE}\`, aktualisiere ihn im selben PR: \`[~]\` mit \`#${issue.number}\` am Zeilenende, solange der Schritt noch nicht ganz erledigt ist, \`[x]\`, wenn dieser PR ihn abschließt. Andere Zeilen von \`${PLAN_FILE}\` änderst du nicht.`
+      : "";
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "design"
@@ -361,7 +392,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ...(extra ? [`- ${extra}`] : []),
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
     ``, `## Verlauf`, ``, comments || "_(keine Kommentare)_",
-    ``, `Folge dem Factory-Playbook aus deinem System-Prompt. ${start}`,
+    ``, `Folge dem Factory-Playbook aus deinem System-Prompt. ${start}${plan}`,
   ].join("\n");
 }
 
@@ -768,6 +799,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
   const openNumbers = new Set(issues.map((i) => i.number));
+  const plan = await fetchPlan(repo);
+  consoleState.plans.set(repo, plan);
+  if (plan.state === "error") log("plan:error", { repo, error: plan.error });
 
   // Label entfernt oder Issue geschlossen → laufenden Job stoppen und als beendet erfassen
   for (const c of containers.filter((c) => c.repo === repo && !openNumbers.has(c.issue))) {
@@ -808,7 +842,22 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       continue;
     }
     if (!status) { await setStage(repo, issue, "new"); }
-    const current = stageOf(issue)!;
+    let current = stageOf(issue)!;
+
+    // Abarbeitungsplan ist Pflicht: neue Issues halten an, bis PLAN.md da ist, und laufen danach von selbst weiter.
+    // Bei einem GitHub-Fehler (state "error") wird nichts angehalten oder freigegeben.
+    if (current === "question" && waitsForPlan(issue)) {
+      if (plan.state !== "ok") { await syncBoard(cfg, issue.url, current); continue; }
+      await setStage(repo, issue, "new");
+      current = "new";
+      log("plan:found", { repo, issue: issue.number });
+    } else if (current === "new" && plan.state === "missing") {
+      await comment(repo, issue.number, "question", noPlanText(repo));
+      await setStage(repo, issue, "question");
+      await syncBoard(cfg, issue.url, "question");
+      log("plan:missing", { repo, issue: issue.number });
+      continue;
+    }
     await syncBoard(cfg, issue.url, current);
     if (current === "done") continue;
 
@@ -889,6 +938,7 @@ async function tick(cfg: Config) {
   const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
 
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
+  for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
     try { await tickRepo(cfg, repo, containers, slots); }

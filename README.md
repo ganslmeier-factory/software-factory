@@ -119,7 +119,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts` (Node 22.6+, ohne GitHub und Docker).
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -137,6 +137,20 @@ Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.t
 "models": { "check": "sonnet", "design": "opus", "build": "sonnet", "accept": "sonnet", "improve": "opus" },
 "designGate": "spec"
 ```
+
+**Abarbeitungsplan (Pflicht).** Jedes angebundene Repo braucht im Hauptverzeichnis eine `PLAN.md`. Fehlt sie, nimmt die Factory dort keine neuen Issues an: Sie setzt das Issue einmal auf *Rückfrage* mit einem Hinweis und macht von selbst weiter, sobald die Datei auf dem Standard-Branch liegt. Laufende Issues sind nicht betroffen.
+
+```markdown
+# Abarbeitungsplan: Praxis-PBX
+## S0 Labor
+- [x] L1 Ansible-Grundgerüst
+- [~] L6 Amtsleitung über die FritzBox #14
+- [ ] L7 Anrufbeantworter, Zeitsteuerung, Ansagen
+## S1 Praxis-MVP (aktuell)
+- [ ] M1 IVR
+```
+
+`[x]` fertig, `[~]` in Arbeit, `[ ]` offen, `[!]` blockiert. `#14` am Zeilenende verknüpft den Schritt mit einem Issue. Jede `##`-Überschrift ist eine Phase; `(aktuell)` markiert, wo das Projekt steht (ohne Markierung gilt die erste Phase mit offenen Schritten). Eingerückte Unterpunkte sind Notizen. Die Prüfung nennt im Bericht den passenden Plan-Schritt, die Umsetzung pflegt ihren Schritt im selben PR (`[~]` bzw. `[x]`). Die Konsole zeigt den Plan jedes Projekts mit Links ins Repo und, solange die Factory ein verknüpftes Issue bearbeitet, dessen Status.
 
 **Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Übersicht (laufende Jobs, Warteschlange, offene Entscheidungen, Wochenzahlen), Modell pro Rolle, Design-Freigabe, Parallelität und Zeitlimits, Status der Zugänge. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
 
