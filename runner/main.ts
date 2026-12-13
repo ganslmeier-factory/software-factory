@@ -40,8 +40,9 @@ export type Config = {
   designPhase?: boolean;
   /** Halt nach dem Design: "spec" = wie in requirements.md ("Design-Freigabe: ja"), "always", "never". Standard: "spec" */
   designGate?: "spec" | "always" | "never";
-  /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password */
-  console?: { port?: number; password: string };
+  /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
+   *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>). */
+  console?: { port?: number; password: string; statusToken?: string };
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };

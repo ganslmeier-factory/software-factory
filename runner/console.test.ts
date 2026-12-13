@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyConfigUpdate, authorized, handler, jobActivity, nightlyView, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
+import { parsePlan } from "./plan.ts";
+import { consoleState } from "./main.ts";
+import { applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -152,4 +154,71 @@ test("Konsole: Nightly aus Status-Datei, offene Issues, überfällig", () => {
   assert.equal(alt.issueUrl, ""); // nur GitHub-Links
   assert.deepEqual(alt.openIssues, []);
   assert.equal(kaputt.state, "unknown");
+});
+
+const PBX_PLAN = `# Praxis-PBX
+
+## S0 Labor (aktuell)
+- [x] L1 Ansible #1
+- [x] L2 VM #3
+- [~] L6 Amt #15
+- [ ] L7 AB
+
+## S1 Praxis-MVP
+- [ ] M1 IVR
+`;
+
+test("Kachel: Plätze, Schritt der aktuellen Phase, Gesamtplan", () => {
+  const plans = new Map([["o/Praxis-PBX", { state: "ok" as const, plan: parsePlan(PBX_PLAN), checkedAt: "" }], ["o/ohne", { state: "missing" as const, checkedAt: "" }]]);
+  const metrics = [
+    { t: "2026-12-13T10:00:00Z", status: "failed" }, { t: "2026-12-13T11:00:00Z", status: "question" }, { t: "2026-11-01T11:00:00Z", status: "failed" },
+  ].map((r) => JSON.stringify(r)).join("\n");
+  const s = tileStatus(["o/ohne", "o/Praxis-PBX"], plans, [{ repo: "o/Praxis-PBX", issue: 15 }], 2, metrics, Date.parse("2026-12-13T12:00:00Z"));
+  assert.equal(tileValue("plaetze", s), "1/2");
+  assert.equal(tileValue("Plätze", s), "1/2");
+  assert.equal(tileValue("schritt", s), "2/4");
+  assert.equal(tileValue("plan", s), "2/5");
+  assert.equal(tileValue("phase", s), "S0 Labor");
+  assert.equal(tileValue("schritt:praxis-pbx", s), "2/4");
+  assert.equal(tileValue("schritt:gibtsnicht", s), "–");
+  assert.equal(tileValue("laeufe", s), "2");
+  assert.equal(tileValue("fehler", s), "1");
+  assert.equal(tileValue("{{ states.light | count }}", s), "?");
+  assert.deepEqual(Object.keys(s.projects[0]).sort(), ["done", "name", "phase", "phaseDone", "phaseTotal", "repo", "total"]);
+});
+
+test("Kachel: Token nur als Bearer und exakt", () => {
+  assert.ok(statusAuthorized("Bearer abc123", "abc123"));
+  assert.ok(!statusAuthorized("Bearer abc12", "abc123"));
+  assert.ok(!statusAuthorized("Basic abc123", "abc123"));
+  assert.ok(!statusAuthorized("Bearer ", ""));
+});
+
+test("Kachel: Heimdall-Protokoll (wie Home Assistant) und /api/status", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-tile-"));
+  const path = join(dir, "config.json");
+  writeFileSync(path, JSON.stringify({ ...base, repos: ["o/Praxis-PBX"], dataDir: dir, console: { password: "pw", statusToken: "lesen-only" } }));
+  consoleState.plans.set("o/Praxis-PBX", { state: "ok", plan: parsePlan(PBX_PLAN), checkedAt: "" });
+  const h = handler(path);
+  const bearer = { authorization: "Bearer lesen-only" };
+  const post = (template: string, headers: Record<string, string> = bearer) => h(new Request("http://x/api/template", { method: "POST", headers, body: JSON.stringify({ template }) }));
+  assert.equal((await h(new Request("http://x/api/"))).status, 401);
+  assert.equal((await h(new Request("http://x/api/", { headers: bearer }))).status, 200);
+  assert.equal((await post("schritt", { authorization: "Bearer falsch" })).status, 401);
+  const r = await post("schritt");
+  assert.equal(r.status, 200);
+  assert.equal(await r.text(), "2/4");
+  assert.match(await (await post("plaetze")).text(), /^\d+\/2$/);
+  assert.equal(await (await post("<b>")).text(), "?");
+  const st = await (await h(new Request("http://x/api/status", { headers: bearer }))).json();
+  assert.equal(st.slots.total, 2);
+  assert.equal(st.projects[0].phase, "S0 Labor");
+  assert.equal(JSON.stringify(st).includes("lesen-only"), false);
+  // Token öffnet nur die Status-Schnittstelle, nicht die Konsole
+  assert.equal((await h(new Request("http://x/", { headers: bearer }))).status, 401);
+  assert.equal((await h(new Request("http://x/api/state", { headers: bearer }))).status, 401);
+  assert.equal((await h(new Request("http://x/api/config", { headers: bearer }))).status, 401);
+  // Konsolen-Login geht auch
+  assert.equal((await h(new Request("http://x/api/status", { headers: { authorization: "Basic " + btoa("factory:pw") } }))).status, 200);
+  consoleState.plans.clear();
 });
