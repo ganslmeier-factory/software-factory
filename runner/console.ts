@@ -109,6 +109,20 @@ export function weekStats(metrics: string, now = Date.now()) {
   };
 }
 
+/** Die letzten `n` beendeten Läufe aus metrics.jsonl, neueste zuerst. Grundlage für „Zuletzt beendet“. */
+export function recentRuns(metrics: string, n = 3) {
+  const out: { t: string; repo: string; issue: number; phase: string; mode: string; status: string; seconds: number | null; model: string }[] = [];
+  const lines = metrics.split("\n");
+  for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
+    let r: any;
+    try { r = JSON.parse(lines[i]); } catch { continue; }
+    if (!r || typeof r.t !== "string" || !Number.isFinite(Date.parse(r.t))) continue;
+    out.push({ t: r.t, repo: String(r.repo ?? ""), issue: Number(r.issue) || 0, phase: String(r.phase ?? ""), mode: String(r.mode ?? ""),
+      status: String(r.status ?? ""), seconds: Number.isFinite(r.seconds) ? r.seconds : null, model: String(r.model ?? "") });
+  }
+  return out;
+}
+
 // ---------- Zugriff ----------
 
 export function authorized(header: string | null, password: string): boolean {
@@ -130,6 +144,7 @@ async function state(cfg: Config) {
   const issues = [...consoleState.issues.values()].flat();
   const title = (repo: string, n: number) => issues.find((i) => i.repo === repo && i.number === n);
   const busy = new Set(jobs.map((j) => `${j.repo}#${j.issue}`));
+  const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
   return {
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
@@ -138,12 +153,18 @@ async function state(cfg: Config) {
       repo: j.repo, issue: j.issue, title: title(j.repo, j.issue)?.title ?? "", url: title(j.repo, j.issue)?.url ?? "",
       phase: j.phase, mode: j.mode, model: j.model ?? modelFor(cfg, j.phase),
       step: STEPS[readJobJson(join(jobDir(cfg, j.repo, j.issue), "status.json"), 10_000)?.step ?? ""] ?? "",
+      startedAt: j.startedAt,
       minutes: Math.max(0, Math.round((Date.now() - Date.parse(j.startedAt)) / 60000)),
+    })),
+    recent: recentRuns(metrics, 3).map((r) => ({
+      ...r, title: title(r.repo, r.issue)?.title ?? "", url: title(r.repo, r.issue)?.url ?? "",
+      statusName: STATUS[r.status]?.name ?? (r.status === "unresolved" ? "Ungeklärt" : r.status),
+      ok: r.status !== "failed",
     })),
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
-    stats: weekStats(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? ""),
+    stats: weekStats(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: factoryLogin() || "unbekannt",
@@ -263,6 +284,8 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
+  <div class="card"><p class="eyebrow">Zuletzt beendet</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
+  <p class="hint">Die letzten drei abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird.</p></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
 </section>
@@ -300,6 +323,8 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
 const $=(s)=>document.querySelector(s);
 const esc=(t)=>String(t??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const PHASE={check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+const clock=(t)=>{const d=new Date(t),today=new Date().toDateString()===d.toDateString();return (today?"":d.toLocaleDateString("de-DE",{day:"2-digit",month:"2-digit"})+" ")+d.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});};
+const dur=(s)=>s==null?"–":s<90?s+" s":Math.round(s/60)+" min";
 const link=(i)=>i.url?'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.repo.split("/")[1])+' #'+i.issue+'</a>':esc(i.repo)+' #'+i.issue;
 document.querySelectorAll("nav button").forEach((b)=>b.addEventListener("click",()=>{
   document.querySelectorAll("nav button").forEach((x)=>x.setAttribute("aria-selected",String(x===b)));
@@ -316,7 +341,8 @@ async function loadState(){
     $("#k-acc").textContent=s.stats.acceptTotal?s.stats.acceptPassed+" / "+s.stats.acceptTotal:"–";
     $("#k-dur").textContent=s.stats.buildMinutesAvg!=null?"Umsetzung im Schnitt "+s.stats.buildMinutesAvg+" min":"";
     $("#k-cost").textContent=s.stats.costUsd.toFixed(2)+" $";
-    $("#t-run").innerHTML=s.running.length?s.running.map((j)=>'<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono">'+j.minutes+' min</td></tr>').join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
+    $("#t-run").innerHTML=s.running.length?s.running.map((j)=>'<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>').join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
+    $("#t-recent").innerHTML=s.recent.length?s.recent.map((r)=>'<tr><td><span class="dot '+(r.ok?"run":"err")+'" style="display:inline-block;margin-right:8px"></span>'+link(r)+'<div class="muted">'+esc(r.title)+'</div></td><td>'+esc(PHASE[r.phase]||r.phase)+'</td><td><span class="pill">'+esc(r.statusName)+'</span></td><td class="mono">'+dur(r.seconds)+'</td><td class="mono">'+esc(clock(r.t))+'</td></tr>').join(""):'<tr><td class="empty">Noch kein Lauf beendet.</td></tr>';
     const row=(i,cls)=>'<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span>'+link({...i,issue:i.number})+' <span class="muted">'+esc(i.title)+'</span></td><td style="text-align:right"><span class="pill">'+esc(i.stageName)+'</span></td></tr>';
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
