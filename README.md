@@ -123,7 +123,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts` (Node 22.6+, ohne GitHub und Docker).
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -184,6 +184,15 @@ Einrichtung in Heimdall: Anwendung hinzufügen, Typ *HomeAssistant*, URL `http:/
 ```
 
 Nach dem Update `./scripts/add-repo.sh <repo>` erneut ausführen, damit die Labels für Design und `design-ok` angelegt werden.
+
+**Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design gibt sich selbst frei (wie `design-ok`), und nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Die Factory merged nie selbst und deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
+
+```json
+"automation": { "mode": "individual", "roles": { "check": "auto", "design": "approve" }, "scope": "label",
+  "window": { "from": "22:00", "to": "06:00" }, "maxRunsPerNight": 10, "maxCostPerNight": 25, "paused": false }
+```
+
+Das Label `auto` muss im Zielrepo existieren (`gh label create auto -R <repo> -d "Nachtliste der Factory"`).
 
 ## Lizenz
 

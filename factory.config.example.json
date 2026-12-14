@@ -29,6 +29,15 @@
   "improve": {
     "everyDays": 0
   },
+  "automation": {
+    "mode": "individual",
+    "roles": {},
+    "scope": "label",
+    "window": { "from": "22:00", "to": "06:00" },
+    "maxRunsPerNight": 10,
+    "maxCostPerNight": 25,
+    "paused": false
+  },
   "console": {
     "port": 8088,
     "password": "<langes Passwort>"

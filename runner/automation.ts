@@ -1,0 +1,107 @@
+// Software Factory – Automatik und Nachtbetrieb
+// Legt fest, an welchen Stellen die Factory ohne Freigabe des Menschen weitermacht.
+//
+//   "automation": {
+//     "mode": "auto" | "individual",          // auto = alle Rollen ohne Rückfrage
+//     "roles": { "check": "auto", "design": "approve", ... },   // nur bei "individual"
+//     "scope": "label" | "all",               // label = nur Issues der Nachtliste (Label "auto")
+//     "window": { "from": "22:00", "to": "06:00" } | null,     // null = rund um die Uhr
+//     "maxRunsPerNight": 10, "maxCostPerNight": 25,           // Bremsen pro Nacht (Kosten rechnerisch in USD)
+//     "paused": false                          // Not-Aus: nichts Neues starten, Laufendes abbrechen
+//   }
+//
+// Fest und nicht abschaltbar: Die Factory merged nie selbst und deployt nie. maxReworks und das Zeitlimit gelten weiter.
+// Ohne "automation" in der Config verhält sich die Factory wie bisher (überall Freigabe durch den Menschen).
+
+export type AutoRole = "check" | "design" | "build" | "accept";
+export const AUTO_ROLES: AutoRole[] = ["check", "design", "build", "accept"];
+export type Automation = {
+  mode: "auto" | "individual";
+  roles: Partial<Record<AutoRole, "auto" | "approve">>;
+  scope: "label" | "all";
+  window: { from: string; to: string } | null;
+  maxRunsPerNight: number;
+  maxCostPerNight: number;
+  paused: boolean;
+};
+
+/** Label, mit dem ein Issue auf die Nachtliste kommt */
+export const AUTO_LABEL = "auto";
+/** Wie oft die Automatik einen fehlgeschlagenen Lauf von selbst neu startet, bevor der Mensch entscheidet */
+export const AUTO_RETRIES = 1;
+
+export const AUTO_DEFAULTS: Automation = {
+  mode: "individual", roles: {}, scope: "label", window: { from: "22:00", to: "06:00" },
+  maxRunsPerNight: 10, maxCostPerNight: 25, paused: false,
+};
+
+/** Wirksame Einstellungen: fehlende Felder aus den Vorgaben */
+export function automationOf(cfg: { automation?: Partial<Automation> }): Automation {
+  const a = cfg.automation ?? {};
+  return {
+    ...AUTO_DEFAULTS, ...a,
+    roles: { ...(a.roles ?? {}) },
+    window: a.window === undefined ? AUTO_DEFAULTS.window : a.window,
+  };
+}
+
+export const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const minutes = (t: string) => { const m = t.match(TIME_RE)!; return Number(m[1]) * 60 + Number(m[2]); };
+
+/**
+ * Nachtfenster in der Ortszeit des Servers. `start` ist der letzte Beginn des Fensters (heute oder gestern),
+ * also der Beginn der laufenden bzw. der letzten Nacht. Ohne Fenster: immer offen, Bilanz über 24 Stunden.
+ */
+export function nightWindow(now: Date, win: Automation["window"]): { inside: boolean; start: Date } {
+  if (!win || !TIME_RE.test(win.from) || !TIME_RE.test(win.to) || win.from === win.to) {
+    return { inside: true, start: new Date(now.getTime() - 86400_000) };
+  }
+  const from = minutes(win.from), to = minutes(win.to), cur = now.getHours() * 60 + now.getMinutes();
+  const inside = from < to ? cur >= from && cur < to : cur >= from || cur < to;
+  const start = new Date(now);
+  start.setHours(Math.floor(from / 60), from % 60, 0, 0);
+  if (start > now) start.setDate(start.getDate() - 1);
+  return { inside, start };
+}
+
+export const onNightList = (issue: { labels: { name: string }[] }) =>
+  issue.labels.some((l) => l.name.toLowerCase() === AUTO_LABEL);
+
+/** Gilt die Automatik für dieses Issue gerade? (Bereich passt und das Fenster ist offen) */
+export function inScope(a: Automation, issue: { labels: { name: string }[] }, insideWindow: boolean): boolean {
+  if (a.paused || !insideWindow) return false;
+  return a.scope === "all" || onNightList(issue);
+}
+
+/** Darf diese Rolle beim Issue ohne Freigabe weitermachen? */
+export function autoFor(a: Automation, role: AutoRole, issue: { labels: { name: string }[] }, insideWindow: boolean): boolean {
+  if (!inScope(a, issue, insideWindow)) return false;
+  return a.mode === "auto" || a.roles[role] === "auto";
+}
+
+/** Läufe und rechnerische Kosten der Automatik seit `since`, aus metrics.jsonl (Zeilen mit auto: true) */
+export function nightUsage(metrics: string, since: Date): { runs: number; costUsd: number } {
+  let runs = 0, cost = 0;
+  for (const line of metrics.split("\n")) {
+    if (!line) continue;
+    let r: any;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (!r?.auto || !(Date.parse(r.t) >= since.getTime())) continue;
+    runs++;
+    cost += typeof r.costUsd === "number" ? r.costUsd : 0;
+  }
+  return { runs, costUsd: Math.round(cost * 100) / 100 };
+}
+
+/** Ist noch Budget für einen weiteren Automatik-Lauf in dieser Nacht? `running` = laufende Automatik-Läufe. */
+export function budgetLeft(a: Automation, usage: { runs: number; costUsd: number }, running: number): { ok: boolean; reason?: string } {
+  if (usage.runs + running >= a.maxRunsPerNight) return { ok: false, reason: `${a.maxRunsPerNight} Läufe pro Nacht erreicht` };
+  if (usage.costUsd >= a.maxCostPerNight) return { ok: false, reason: `Kostenbremse ${a.maxCostPerNight} $ erreicht` };
+  return { ok: true };
+}
+
+/** Zusatz für den Prompt, wenn die Rolle ohne Rückfrage arbeiten soll */
+export const AUTO_PROMPT =
+  "Automatik (Nachtbetrieb): Gerade kann niemand antworten. Stelle keine Rückfrage, sondern triff eine begründete Annahme " +
+  "und schreibe sie in deinen Bericht unter der Überschrift „Annahmen“, damit der Mensch sie morgens prüfen kann. " +
+  "Ende mit question nur, wenn ohne Antwort gar nichts Sinnvolles baubar ist. Merge, Deploy und Zugriffe auf Produktivsysteme sind tabu.";

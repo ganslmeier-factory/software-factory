@@ -225,3 +225,37 @@ test("Konsole: kaputte config.json gibt 500 mit Hinweis statt Absturz", async ()
   assert.equal(r.status, 500);
   assert.match(await r.text(), /kein gültiges JSON/);
 });
+
+test("Konsole: Automatik wird geprüft und mit dem Bestand zusammengeführt", () => {
+  const cur = { ...base, automation: { mode: "individual", roles: { check: "auto" }, paused: false } };
+  const ok = applyConfigUpdate(cur, { automation: { roles: { design: "auto" }, window: { from: "23:00", to: "05:30" }, maxRunsPerNight: 5, maxCostPerNight: 12.5 } });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.config.automation, { mode: "individual", roles: { check: "auto", design: "auto" }, paused: false, window: { from: "23:00", to: "05:30" }, maxRunsPerNight: 5, maxCostPerNight: 12.5 });
+  assert.equal(applyConfigUpdate(cur, { automation: { paused: true } }).config.automation.paused, true);
+  assert.equal(applyConfigUpdate(cur, { automation: { window: null } }).config.automation.window, null);
+  const bad = applyConfigUpdate(cur, { automation: { mode: "yolo", roles: { merge: "auto", build: "ja" }, window: { from: "22:00", to: "22:00" }, maxRunsPerNight: 0, maxCostPerNight: "viel", paused: "ja", deploy: true } });
+  assert.equal(bad.errors.length, 8, bad.errors.join(" | "));
+});
+
+test("Konsole: Nachtliste zeigt Issues mit Label auto samt Plan-Schritt", async () => {
+  const { nightList } = await import("./console.ts");
+  const plan = parsePlan("# P\n## S0 (aktuell)\n- [ ] L8 Ansage außerhalb der Sprechzeit #34\n");
+  const issues = [
+    { repo: "a/b", number: 34, title: "Ansage", url: "u34", stage: "approved", auto: true },
+    { repo: "a/b", number: 35, title: "Ohne Schritt", url: "u35", stage: "question", auto: true },
+    { repo: "a/b", number: 36, title: "Normal", url: "u36", stage: "new" },
+  ];
+  const list = nightList(issues, new Map([["a/b", { state: "ok", plan, checkedAt: "" }]]) as any, new Set(["a/b#34"]));
+  assert.equal(list.length, 2);
+  assert.deepEqual(list[0].step, { id: "L8", text: "L8 Ansage außerhalb der Sprechzeit" });
+  assert.equal(list[0].running, true);
+  assert.equal(list[0].stageName, "Läuft");
+  assert.equal(list[1].step, null);
+  assert.equal(list[1].human, true);
+});
+
+test("Konsole: Skript der Seite ist gültiges JavaScript", async () => {
+  const { PAGE } = await import("./console.ts");
+  const script = PAGE.slice(PAGE.indexOf("<script>") + 8, PAGE.lastIndexOf("</script>"));
+  assert.doesNotThrow(() => new Function(script));
+});
