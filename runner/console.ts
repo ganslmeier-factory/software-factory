@@ -13,6 +13,7 @@ import {
 } from "./main.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
+import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
@@ -307,12 +308,15 @@ async function state(cfg: Config) {
   const title = (repo: string, n: number) => issues.find((i) => i.repo === repo && i.number === n);
   const busy = new Set(jobs.map((j) => `${j.repo}#${j.issue}`));
   const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
+  const durations = phaseDurations(metrics);
   return {
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
     slots: { total: cfg.maxParallel, used: jobs.length },
     running: jobs.map((j) => {
       const dir = jobDir(cfg, j.repo, j.issue);
+      const stream = readJobFile(join(dir, "claude.jsonl"), 5_000_000) ?? "";
+      const tasks = j.phase === "build" ? jobTasks(dir, j.issue, stream) : null;
       let lastActivityAt = "";
       try { lastActivityAt = statSync(join(dir, "claude.jsonl")).mtime.toISOString(); } catch {}
       return {
@@ -321,7 +325,11 @@ async function state(cfg: Config) {
       step: STEPS[readJobJson(join(dir, "status.json"), 10_000)?.step ?? ""] ?? "",
       startedAt: j.startedAt,
       minutes: Math.max(0, Math.round((Date.now() - Date.parse(j.startedAt)) / 60000)),
-      lastActivityAt, activity: jobActivity(readJobFile(join(dir, "claude.jsonl"), 5_000_000) ?? ""),
+      lastActivityAt, activity: jobActivity(stream),
+      progress: estimateProgress({
+        phase: j.phase, mode: j.mode, elapsedSeconds: (Date.now() - Date.parse(j.startedAt)) / 1000 || 0, stats: durations,
+        designPhase: cfg.designPhase !== false, tasks: tasks?.tasks, tasksFile: tasks?.file,
+      }),
     }; }),
     recent: recentRuns(metrics, 10).map((r) => ({
       ...r, title: title(r.repo, r.issue)?.title ?? "", url: title(r.repo, r.issue)?.url ?? "",
@@ -478,6 +486,13 @@ tr.sub td{padding-top:0}#t-run tr:has(+tr.sub) td{border-bottom:0}
 .warn{color:var(--signal)}ol.steps{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
 ol.steps li{padding:4px 0;border-bottom:1px solid var(--border-1);font-size:13px;overflow-wrap:anywhere}ol.steps li:first-child{font-weight:600}
 ol.steps .tool{display:inline-block;min-width:72px;color:var(--fg3)}ol.steps li.note{color:var(--fg3);font-style:italic}
+td.prog{min-width:240px;width:30%}#t-run td.mono,#t-run .nw{white-space:nowrap}.prog .pct{font-size:22px;font-weight:700;color:var(--fg1);font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.prog .eta{font-size:13px;color:var(--fg3);margin-left:10px}.prog .eta.late{color:var(--cyber-gelb)}
+.pbar{display:flex;gap:3px;height:8px;margin:2px 0 6px}.pbar span{position:relative;background:var(--bg-sunken);border-radius:2px;overflow:hidden}
+.pbar span i{position:absolute;inset:0 auto 0 0;background:var(--cyber-gelb)}.pbar span.cur{outline:1px solid rgba(255,199,0,.5)}
+.plabels{display:flex;gap:3px;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--fg4);white-space:nowrap}.plabels span{overflow:hidden;text-overflow:ellipsis}.plabels span.cur{color:var(--fg1);font-weight:700}
+ul.tasks{list-style:none;margin:8px 0 0;padding:0;font-size:13px;max-height:360px;overflow:auto}ul.tasks li{padding:3px 0;color:var(--fg3)}
+ul.tasks li.done{color:var(--fg2)}ul.tasks li.now{color:var(--fg1);font-weight:600}ul.tasks b{display:inline-block;width:20px;color:var(--success)}ul.tasks li.now b{color:var(--cyber-gelb)}
 ul.plan{list-style:none;margin:0 0 8px;padding:0}ul.plan li{display:flex;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--border-1);font-size:14px}ul.plan li:last-child{border-bottom:0}
 ul.plan .st{flex:0 0 18px;text-align:center;font-weight:700;color:var(--fg4)}ul.plan .done .st{color:var(--success)}ul.plan .doing .st{color:var(--fg1)}ul.plan .blocked .st{color:var(--signal)}
 ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(--fg1)}ul.plan .tx{flex:1}ul.plan .ref{white-space:nowrap}
@@ -507,7 +522,7 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
   <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
-  <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
+  <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
   <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
@@ -547,6 +562,17 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
 const $=(s)=>document.querySelector(s);
 const esc=(t)=>String(t??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const PHASE={check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+const PSHORT={check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+function prog(p){if(!p)return '<span class="muted">–</span>';
+  const eta=p.overdue?'<span class="eta late">länger als üblich (sonst ~'+p.usualMinutes+' min)</span>':p.remainingMinutes!=null?'<span class="eta">noch ca. '+p.remainingMinutes+' min</span>':'<span class="eta">Restzeit noch unbekannt</span>';
+  const how=p.basis==="tasks"?"Anteil abgehakter Aufgaben in tasks.md":"Laufzeit im Vergleich zur üblichen Dauer dieser Phase";
+  return '<div title="Schätzung: '+esc(how)+'"><span class="pct">'+p.percent+' %</span>'+eta+'</div>'
+    +'<div class="pbar">'+p.phases.map((x)=>'<span'+(x.current?' class="cur"':'')+' style="flex:'+x.weight+'"><i style="width:'+Math.round(x.fill*100)+'%"></i></span>').join("")+'</div>'
+    +'<div class="plabels">'+p.phases.map((x)=>'<span'+(x.current?' class="cur"':'')+' style="flex:'+x.weight+'">'+esc(PSHORT[x.key]||x.key)+'</span>').join("")+'</div>';}
+function taskList(key,p,openRuns){const t=p&&p.tasks;if(!t||!t.items.length)return "";const k="t:"+key;let cur=false;
+  return '<details class="fold steps" data-key="'+esc(k)+'"'+(openRuns.has(k)?" open":"")+'><summary><span class="eyebrow">Aufgaben</span><span class="muted">'+t.done+' von '+t.total+' abgehakt · '+esc(t.file)+'</span></summary><ul class="tasks">'
+    +t.items.map((x)=>{let c="",b="○";if(x.done){c="done";b="✓";}else if(!x.human&&!cur){cur=true;c="now";b="▸";}
+      return '<li class="'+c+'" style="padding-left:'+(x.level*16)+'px"><b>'+b+'</b>'+esc(x.text)+'</li>';}).join("")+'</ul></details>';}
 const clock=(t)=>{const d=new Date(t),today=new Date().toDateString()===d.toDateString();return (today?"":d.toLocaleDateString("de-DE",{day:"2-digit",month:"2-digit"})+" ")+d.toLocaleTimeString("de-DE",{hour:"2-digit",minute:"2-digit"});};
 const dur=(s)=>s==null?"–":s<90?s+" s":Math.round(s/60)+" min";
 const link=(i)=>i.url?'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.repo.split("/")[1])+' #'+i.issue+'</a>':esc(i.repo)+' #'+i.issue;
@@ -568,8 +594,8 @@ async function loadState(){
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
-      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
-      +'<tr class="sub"><td colspan="4"><details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
+      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
+      +'<tr class="sub"><td colspan="5">'+taskList(key,j.progress,openRuns)+'<details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
       +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
       +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
     $("#recent-sum").textContent=s.recent.length?"Letzter Lauf beendet "+clock(s.recent[0].t)+(s.recent[0].ok?"":" · fehlgeschlagen"):"";
