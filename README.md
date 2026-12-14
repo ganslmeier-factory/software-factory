@@ -192,7 +192,7 @@ Nach dem Update `./scripts/add-repo.sh <repo>` erneut ausführen, damit die Labe
   "window": { "from": "22:00", "to": "06:00" }, "maxRunsPerNight": 10, "maxCostPerNight": 25, "paused": false }
 ```
 
-Das Label `auto` muss im Zielrepo existieren (`gh label create auto -R <repo> -d "Nachtliste der Factory"`).
+Das Label `auto` legt `./scripts/add-repo.sh <repo>` an (nach dem Update einmal erneut ausführen).
 
 ## Lizenz
 
