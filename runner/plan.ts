@@ -9,13 +9,13 @@
 //   ## S1 Praxis-MVP (aktuell)
 //   - [ ] M1 IVR
 //
-// [x] fertig, [~] in Arbeit, [ ] offen, [!] blockiert. "#14" am Zeilenende verknüpft den Schritt mit Issue 14.
+// [x] fertig, [~] in Arbeit, [ ] offen, [!] blockiert. "#14" am Zeilenende verknüpft den Schritt mit Issue 14 (mehrere: "#14 #15").
 // "(aktuell)" an einer Phase markiert, wo das Projekt steht. Fehlt die Markierung, gilt die erste Phase mit offenen Schritten.
 
 export const PLAN_FILE = "PLAN.md";
 
 export type StepStatus = "done" | "doing" | "open" | "blocked";
-export type PlanStep = { id: string; text: string; status: StepStatus; issue?: number };
+export type PlanStep = { id: string; text: string; status: StepStatus; issue?: number; issues?: number[] };
 export type PlanPhase = { title: string; current: boolean; steps: PlanStep[] };
 export type Plan = { title: string; phases: PlanPhase[] };
 
@@ -43,11 +43,14 @@ export function parsePlan(md: string): Plan {
     if (!item) continue;
     if (!phase) { phase = { title: "", current: false, steps: [] }; plan.phases.push(phase); }
     let text = item[2];
+    // Ein oder mehrere Issues am Zeilenende: "#36 #37 #38". `issue` ist das letzte (wie bisher), `issues` alle.
     let issue: number | undefined;
-    const ref = text.match(/\s\(?#(\d{1,7})\)?$/);
-    if (ref) { issue = Number(ref[1]); text = text.slice(0, ref.index).trimEnd(); }
+    const issues: number[] = [];
+    let ref: RegExpMatchArray | null;
+    while ((ref = text.match(/\s\(?#(\d{1,7})\)?$/))) { issues.unshift(Number(ref[1])); text = text.slice(0, ref.index).trimEnd(); }
+    if (issues.length) issue = issues[issues.length - 1];
     const id = text.match(/^\*{0,2}([A-Z]{1,3}\d{1,3}[a-z]?)\b/)?.[1] ?? "";
-    phase.steps.push({ id, text: text.replace(/\*\*/g, ""), status: MARKS[item[1]], issue });
+    phase.steps.push({ id, text: text.replace(/\*\*/g, ""), status: MARKS[item[1]], issue, ...(issues.length > 1 ? { issues } : {}) });
   }
   plan.phases = plan.phases.filter((p) => p.steps.length || p.title);
   if (!plan.phases.some((p) => p.current)) {

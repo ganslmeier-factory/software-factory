@@ -94,3 +94,23 @@ test("Prompt: Prüfung ordnet einem Plan-Schritt zu, Umsetzung pflegt PLAN.md im
   assert.match(buildPrompt(cfg, "o/r", issue, "build", "new"), /`#14`/);
   assert.doesNotMatch(buildPrompt(cfg, "o/r", issue, "accept", "new"), /PLAN\.md/);
 });
+
+test("Plan: mehrere Issues am Zeilenende, Markierung für die Automatik", async () => {
+  const { projectView } = await import("./console.ts");
+  const plan = parsePlan("# P\n## S0 (aktuell)\n- [~] L7c Web-UI #36 #37 #38\n- [ ] L8 Orchestrator #65\n- [x] L1 Fertig #1\n");
+  const s = plan.phases[0].steps;
+  assert.equal(s[0].text, "L7c Web-UI");
+  assert.equal(s[0].issue, 38);
+  assert.deepEqual(s[0].issues, [36, 37, 38]);
+  assert.equal(s[1].issues, undefined);
+  const issues = [
+    { repo: "o/pbx", number: 37, title: "", url: "", stage: "working", auto: true },
+    { repo: "o/pbx", number: 1, title: "", url: "", stage: "done", auto: true },
+  ];
+  const v: any = projectView("o/pbx", { state: "ok", plan, checkedAt: "" }, issues, new Set());
+  const st = v.phases[0].steps;
+  assert.equal(st[0].auto, true, "ein verknüpftes Issue mit Label auto genügt");
+  assert.deepEqual(st[0].refs.map((r: any) => r.number), [36, 37, 38]);
+  assert.equal(st[1].auto, false);
+  assert.equal(st[2].auto, false, "fertige Schritte werden nicht markiert");
+});
