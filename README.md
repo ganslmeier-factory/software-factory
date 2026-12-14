@@ -74,7 +74,11 @@ Die ausführliche Schritt-für-Schritt-Anleitung (inkl. Server bei Hostinger): [
 
 ## Messen und verbessern
 
-Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/metrics.jsonl` festgehalten. Auswertung auf dem Server:
+Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/metrics.jsonl` festgehalten.
+
+**Fortschritt in der Konsole.** „Läuft gerade“ zeigt je Issue Prozent, Restzeit und einen Balken über Prüfung → Design → Umsetzung → Abnahme. Die Abschnitte sind so breit wie die übliche Dauer der Phase (Median der letzten 30 Läufe aus `metrics.jsonl`). In der Umsetzung zählen die abgehakten Aufgaben der `tasks.md`, die der Agent bearbeitet (aufklappbar unter „Aufgaben“); in den anderen Phasen die Laufzeit im Vergleich zur üblichen Dauer, höchstens 90 %. Eine Restzeit in Minuten gibt es erst ab 5 beendeten Läufen der Phase oder sobald eine Aufgabe abgehakt ist. Läuft eine Phase 1,5-mal so lang wie üblich, steht dort „länger als üblich“.
+
+Auswertung auf dem Server:
 
 ```bash
 factory-stats            # alles
@@ -119,7 +123,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts` (Node 22.6+, ohne GitHub und Docker).
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
