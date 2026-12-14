@@ -223,10 +223,14 @@ export function projectView(repo: string, info: PlanInfo | undefined, issues: Co
   const phases = info.plan.phases.map((p) => ({
     title: p.title, current: p.current, ...progress(p.steps),
     steps: p.steps.map((s) => {
-      const live = s.issue ? issues.find((i) => i.repo === repo && i.number === s.issue) : undefined;
+      const refs = s.issues ?? (s.issue ? [s.issue] : []);
+      const live = refs.map((n) => issues.find((i) => i.repo === repo && i.number === n)).find(Boolean);
+      const busy = refs.some((n) => running.has(`${repo}#${n}`));
+      // Für die Automatik freigegeben: ein verknüpftes, offenes Factory-Issue trägt das Label "auto"
+      const auto = s.status !== "done" && refs.some((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto));
       return {
-        ...s, issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
-        live: running.has(`${repo}#${s.issue}`) ? "Läuft" : live ? (STATUS[live.stage]?.name ?? live.stage) : "",
+        ...s, auto, refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
+        live: busy ? "Läuft" : live ? (STATUS[live.stage]?.name ?? live.stage) : "",
         liveHuman: !!live && HUMAN.has(live.stage),
       };
     }),
@@ -529,6 +533,7 @@ ul.tasks{list-style:none;margin:8px 0 0;padding:0;font-size:13px;max-height:360p
 ul.tasks li.done{color:var(--fg2)}ul.tasks li.now{color:var(--fg1);font-weight:600}ul.tasks b{display:inline-block;width:20px;color:var(--success)}ul.tasks li.now b{color:var(--cyber-gelb)}
 ul.plan{list-style:none;margin:0 0 8px;padding:0}ul.plan li{display:flex;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--border-1);font-size:14px}ul.plan li:last-child{border-bottom:0}
 ul.plan .st{flex:0 0 18px;text-align:center;font-weight:700;color:var(--fg4)}ul.plan .done .st{color:var(--success)}ul.plan .doing .st{color:var(--fg1)}ul.plan .blocked .st{color:var(--signal)}
+ul.plan .pill.auto{border-color:var(--cyber-gelb);color:var(--fg1);white-space:nowrap}ul.plan li.isauto .st{color:var(--cyber-gelb)}
 ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(--fg1)}ul.plan .tx{flex:1}ul.plan .ref{white-space:nowrap}
 .proj{border-top:1px solid var(--border-1);padding:12px 0}.proj:first-of-type{border-top:0;padding-top:0}
 .proj>summary{flex-wrap:wrap}.proj .pname{font-weight:700;color:var(--fg1)}.proj .pbar{flex:0 0 120px;align-self:center}
@@ -564,7 +569,7 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   <p class="hint" id="night-sum"></p>
   <p class="hint">Auf die Liste kommt ein Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>. Sag Claude zum Beispiel „heute Nacht L8 und M1“, dann legt Claude die Issues mit Spec an und verknüpft sie in PLAN.md. Herunter nimmst du es, indem du das Label <span class="mono">auto</span> entfernst.</p></div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
-  <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
+  <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert · ☾ Automatik = für die automatische Umsetzung freigegeben (Issue mit Label <span class="mono">auto</span>). Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
@@ -675,9 +680,10 @@ async function loadState(){
     const openProj=new Set([...document.querySelectorAll("#projects details[open]")].map((d)=>d.dataset.key));
     const firstLoad=!$("#projects details");
     const SYM={done:"✓",doing:"●",open:"○",blocked:"!"};
-    const step=(r,x)=>'<li class="'+x.status+'"><span class="st">'+SYM[x.status]+'</span><span class="tx">'+esc(x.text)+'</span>'
+    const step=(r,x)=>'<li class="'+x.status+(x.auto?" isauto":"")+'"><span class="st">'+SYM[x.status]+'</span><span class="tx">'+esc(x.text)+'</span>'
       +(x.live?'<span class="pill"><span class="dot '+(x.liveHuman?"you":"run")+'"></span>'+esc(x.live)+'</span>':'')
-      +(x.issue?'<a class="ref mono" href="'+esc(x.issueUrl)+'" target="_blank" rel="noopener">#'+x.issue+'</a>':'')+'</li>';
+      +(x.auto?'<span class="pill auto" title="Für die automatische Umsetzung freigegeben (Label auto, Nachtliste)">☾ Automatik</span>':'')
+      +(x.refs||[]).map((r)=>'<a class="ref mono" href="'+esc(r.url)+'" target="_blank" rel="noopener">#'+r.number+'</a>').join(" ")+'</li>';
     const phase=(r,p)=>{const key=r.repo+"|"+p.title,open=firstLoad?p.current:openProj.has(key);
       return '<details class="fold phase" data-key="'+esc(key)+'"'+(open?" open":"")+'><summary><span class="eyebrow">'+esc(p.title||"Schritte")+(p.current?" · aktuell":"")+'</span><span class="muted">'+p.done+' von '+p.total+' fertig</span></summary>'
         +(p.steps.length?'<ul class="plan">'+p.steps.map((x)=>step(r,x)).join("")+'</ul>':'<p class="empty">Noch keine Schritte.</p>')+'</details>';};
