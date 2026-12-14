@@ -331,3 +331,11 @@ test("copySources: Quellpfade aus COPY/ADD, ohne Optionen, Ziel und --from", () 
   ].join("\n");
   assert.deepEqual(copySources(df), ["requirements.txt", "pyproject.toml", "scripts/", "vendor/lib.tar.gz"]);
 });
+
+test("buildPrompt: Automatik-Hinweis nur, wenn die Rolle ohne Rückfrage arbeitet", () => {
+  assert.ok(!buildPrompt(cfg(), "a/b", issue([]), "check", "new").includes("Automatik (Nachtbetrieb)"));
+  const p = buildPrompt(cfg(), "a/b", issue([]), "check", "new", undefined, undefined, true);
+  assert.ok(p.includes("Automatik (Nachtbetrieb)"));
+  assert.ok(p.includes("„Annahmen“"));
+  assert.ok(p.includes("Merge, Deploy"));
+});

@@ -14,6 +14,7 @@ import {
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
+import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf } from "./automation.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
@@ -34,7 +35,7 @@ const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v 
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
   const next = structuredClone(current);
   const errors: string[] = [];
-  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks"]);
+  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "automation"]);
   for (const k of Object.keys(update)) if (!known.has(k)) errors.push(`Feld ${k} kann hier nicht geändert werden`);
 
   if ("model" in update) {
@@ -65,6 +66,41 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
   ];
   for (const [k, min, max, label] of ints) {
     if (k in update) { if (int(update[k], min, max)) next[k] = update[k]; else errors.push(`${label}: ganze Zahl von ${min} bis ${max}`); }
+  }
+  if ("automation" in update) {
+    const u = update.automation;
+    if (typeof u !== "object" || u === null || Array.isArray(u)) errors.push("Automatik: ungültig");
+    else {
+      const a: Record<string, any> = { ...(next.automation ?? {}) };
+      const allowed = new Set(["mode", "roles", "scope", "window", "maxRunsPerNight", "maxCostPerNight", "paused"]);
+      for (const k of Object.keys(u)) if (!allowed.has(k)) errors.push(`Automatik: Feld ${k} unbekannt`);
+      if ("mode" in u) { if (["auto", "individual"].includes(u.mode)) a.mode = u.mode; else errors.push("Automatik: Modus auto oder individual"); }
+      if ("roles" in u) {
+        if (typeof u.roles !== "object" || u.roles === null) errors.push("Automatik pro Rolle: ungültig");
+        else {
+          a.roles = { ...(a.roles ?? {}) };
+          for (const [role, v] of Object.entries(u.roles)) {
+            if (!AUTO_ROLES.includes(role as any)) errors.push(`Automatik: unbekannte Rolle ${role}`);
+            else if (v === "auto" || v === "approve") a.roles[role] = v;
+            else errors.push(`Automatik für ${role}: auto oder approve`);
+          }
+        }
+      }
+      if ("scope" in u) { if (["label", "all"].includes(u.scope)) a.scope = u.scope; else errors.push("Automatik gilt für: label oder all"); }
+      if ("window" in u) {
+        const w = u.window;
+        if (w === null) a.window = null;
+        else if (typeof w === "object" && TIME_RE.test(w.from) && TIME_RE.test(w.to) && w.from !== w.to) a.window = { from: w.from, to: w.to };
+        else errors.push("Zeitfenster: Uhrzeiten wie 22:00 und 06:00, Beginn und Ende verschieden");
+      }
+      if ("maxRunsPerNight" in u) { if (int(u.maxRunsPerNight, 1, 50)) a.maxRunsPerNight = u.maxRunsPerNight; else errors.push("Läufe pro Nacht: ganze Zahl von 1 bis 50"); }
+      if ("maxCostPerNight" in u) {
+        if (typeof u.maxCostPerNight === "number" && Number.isFinite(u.maxCostPerNight) && u.maxCostPerNight >= 1 && u.maxCostPerNight <= 1000) a.maxCostPerNight = u.maxCostPerNight;
+        else errors.push("Kostenbremse pro Nacht: Zahl von 1 bis 1000");
+      }
+      if ("paused" in u) { if (typeof u.paused === "boolean") a.paused = u.paused; else errors.push("Not-Aus: an oder aus"); }
+      next.automation = a;
+    }
   }
   if ("containerMemory" in update) {
     if (typeof update.containerMemory === "string" && /^\d{1,3}(m|g)$/.test(update.containerMemory)) next.containerMemory = update.containerMemory;
@@ -200,6 +236,21 @@ export function projectView(repo: string, info: PlanInfo | undefined, issues: Co
   return { repo, repoUrl, state: "ok", error: "", planUrl: info.url ?? `${repoUrl}/blob/HEAD/${PLAN_FILE}`, title: info.plan.title, phases, current: current?.title ?? null, ...all };
 }
 
+// ---------- Nachtliste ----------
+
+/** Issues mit Label "auto" je Repo, mit dem Plan-Schritt, der in PLAN.md auf sie verweist */
+export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>) {
+  return issues.filter((i) => i.auto).map((i) => {
+    const step = plans.get(i.repo)?.plan?.phases.flatMap((p) => p.steps).find((s) => s.issue === i.number);
+    const live = running.has(`${i.repo}#${i.number}`);
+    return {
+      repo: i.repo, number: i.number, title: i.title, url: i.url, stage: i.stage,
+      stageName: live ? "Läuft" : STATUS[i.stage]?.name ?? i.stage, running: live, human: !live && HUMAN.has(i.stage),
+      step: step ? { id: step.id, text: step.text } : null,
+    };
+  });
+}
+
 // ---------- Zugriff ----------
 
 export function authorized(header: string | null, password: string): boolean {
@@ -320,6 +371,8 @@ async function state(cfg: Config) {
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
+    automation: { ...automationOf(cfg), night: consoleState.night, label: AUTO_LABEL },
+    nightList: nightList(issues, consoleState.plans, busy),
     projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy)),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
     stats: weekStats(metrics),
@@ -481,6 +534,14 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
 .proj>summary{flex-wrap:wrap}.proj .pname{font-weight:700;color:var(--fg1)}.proj .pbar{flex:0 0 120px;align-self:center}
 .phase{margin:8px 0 0 26px}.phase>summary{font-size:13px;font-weight:600;color:var(--fg2)}.phase .eyebrow{color:var(--fg1)}
 .stamp{font-size:13px;color:var(--fg3);text-align:right}
+.seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}.seg label{display:block;border:1px solid var(--border-2);border-radius:var(--radius-md);padding:12px 16px;cursor:pointer}
+.seg label:has(input:checked){border:2px solid var(--border-strong);background:var(--bg-elevated)}.seg b{color:var(--fg1)}.seg span{display:block;font-size:13px;color:var(--fg3);margin-left:24px}
+.tg{display:inline-flex;border:1px solid var(--border-2);border-radius:var(--radius-pill);overflow:hidden;font-size:13px;white-space:nowrap}.tg label{padding:4px 12px;color:var(--fg3);cursor:pointer}
+.tg input{position:absolute;opacity:0;pointer-events:none}.tg label:has(input:checked){background:var(--accent);color:var(--accent-fg);font-weight:600}.tg label:has(input:focus-visible){outline:2px solid var(--focus)}
+.tg.off{opacity:.6}.tg.off label{cursor:default}
+.btn.stop{background:none;color:var(--signal);border-color:var(--signal)}.btn.stop.on{background:var(--signal);color:#fff}
+.banner{border:1px solid var(--signal);color:var(--signal);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:16px;font-weight:600}
+.times{display:flex;gap:8px;align-items:center;margin-top:8px}.times input{min-width:0;width:110px}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
 </style></head>
 <body>
@@ -499,6 +560,9 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
     <div class="tile"><div class="l">Abnahme bestanden</div><div class="v" id="k-acc">–</div><div class="s" id="k-dur"></div></div>
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
+  <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><div id="night-banner"></div><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
+  <p class="hint" id="night-sum"></p>
+  <p class="hint">Auf die Liste kommt ein Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>. Sag Claude zum Beispiel „heute Nacht L8 und M1“, dann legt Claude die Issues mit Spec an und verknüpft sie in PLAN.md. Herunter nimmst du es, indem du das Label <span class="mono">auto</span> entfernst.</p></div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
@@ -521,6 +585,26 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   <div class="actions"><button class="btn" id="save-roles">Speichern</button><span class="msg" id="m-roles" role="status"></span></div>
 </section>
 <section id="betrieb" hidden>
+  <div class="card" id="c-auto">
+    <p class="eyebrow">Freigaben · Automatik</p>
+    <div id="auto-banner"></div>
+    <div class="seg" role="radiogroup" aria-label="Freigaben">
+      <label><input type="radio" name="a-mode" value="auto"> <b>Automatik</b><span>macht alles ohne Rückfrage, innerhalb der festen Grenzen unten</span></label>
+      <label><input type="radio" name="a-mode" value="individual"> <b>Individuell pro Rolle</b><span>je Rolle Automatik oder Freigabe durch dich</span></label>
+    </div>
+    <table style="margin-top:16px"><thead><tr><th>Rolle</th><th>Wo die Factory sonst anhält</th><th>Einstellung</th></tr></thead><tbody id="t-auto"></tbody></table>
+    <div class="grid2" style="margin-top:24px">
+      <div><label class="f" for="a-scope">Gilt für</label><select id="a-scope"><option value="label">Nur Issues der Nachtliste (Label auto)</option><option value="all">Alle Factory-Issues</option></select></div>
+      <div><label class="f" for="a-win">Zeitfenster</label><select id="a-win"><option value="night">Nur im Nachtfenster</option><option value="always">Rund um die Uhr</option></select>
+        <div class="times" id="a-times"><input type="time" id="a-from" aria-label="Beginn"> bis <input type="time" id="a-to" aria-label="Ende"></div>
+        <p class="hint">Ortszeit des Servers. Die Nachtliste startet nur im Fenster.</p></div>
+      <div><label class="f" for="a-runs">Höchstens Läufe pro Nacht</label><input type="number" id="a-runs" min="1" max="50"></div>
+      <div><label class="f" for="a-cost">Kostenbremse pro Nacht ($, rechnerisch)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint">Danach startet nichts Neues, Laufendes wird fertig.</p></div>
+    </div>
+    <p class="hint" id="auto-night" style="margin-top:16px"></p>
+    <p class="hint">🔒 Fest, nicht abschaltbar: Die Factory merged nie selbst und deployt nie, kein Zugriff auf Vault oder Produktion. Rückgaben aus der Abnahme und Zeitlimit gelten weiter. Nach einem Fehlschlag startet die Automatik höchstens einen neuen Versuch.</p>
+    <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
+  </div>
   <div class="card grid2">
     <div><label class="f" for="f-par">Gleichzeitige Läufe</label><input type="number" id="f-par" min="1" max="8"><p class="hint">Über alle Projekte und Phasen. VM 130 verträgt 1–2.</p></div>
     <div><label class="f" for="f-timeout">Zeitlimit pro Lauf (Minuten)</label><input type="number" id="f-timeout" min="10" max="480"></div>
@@ -581,6 +665,7 @@ async function loadState(){
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
     $("#t-wait").innerHTML=wait.length?wait.map((i)=>row(i,"")).join(""):'<tr><td class="empty">Keine Warteschlange.</td></tr>';
+    renderNight(s);
     const NRES={passed:["Bestanden","run"],failed:["Fehlgeschlagen","err"],running:["Läuft","you"],unknown:["Unbekannt",""]};
     $("#t-nightly").innerHTML=(s.nightly||[]).map((n)=>{const [label,cls]=NRES[n.state]||NRES.unknown,dauer=n.startedAt&&n.finishedAt?dur(Math.round((Date.parse(n.finishedAt)-Date.parse(n.startedAt))/1000)):"";
       return '<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(n.repo.split("/")[1])+'</strong><div class="muted">'+esc(n.name)+'</div></td>'
@@ -611,6 +696,23 @@ async function loadState(){
     $("#stamp").innerHTML=(s.lastError?'<span style="color:var(--signal)">Letzter Durchlauf mit Fehler</span><br>':'')+(age==null?"Runner startet …":"Letzter Durchlauf vor "+(age<90?age+" s":Math.round(age/60)+" min"));
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}
 }
+const AROLES=[["check","Prüfung","Rückfrage bei unklarer Spec, Fehlschlag","trifft Annahmen und schreibt sie ins Issue"],
+  ["design","Design","Design-Review (Label design-ok), Fehlschlag","gibt das Design selbst frei"],
+  ["build","Umsetzung","Rückfrage, Fehlschlag","Annahmen statt Rückfrage"],
+  ["accept","Abnahme","Rückfrage, Fehlschlag","Annahmen statt Rückfrage, Rückgaben-Grenze bleibt"]];
+function nightSummary(a){const n=a.night||{};if(!n.start)return "Noch kein Durchlauf seit dem Start.";
+  const win=a.window?(n.inside?"Nachtfenster offen":"Nachtfenster zu, öffnet um "+a.window.from):"Rund um die Uhr";
+  return win+" · "+(a.window?(n.inside?"diese Nacht":"letzte Nacht"):"letzte 24 Stunden")+": "+n.runs+" von "+a.maxRunsPerNight+" Läufen"+(n.running?" (+"+n.running+" laufend)":"")+" · "+(n.costUsd||0).toFixed(2)+" $ von "+a.maxCostPerNight+" $"+(n.blocked?" · <span class=warn>"+esc(n.blocked)+"</span>":"");}
+function renderNight(s){const a=s.automation;if(!a)return;
+  const ban=a.paused?'<div class="banner">Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.</div>':"";
+  $("#night-banner").innerHTML=ban;$("#auto-banner").innerHTML=ban;
+  $("#night-sum").innerHTML=nightSummary(a);$("#auto-night").innerHTML=nightSummary(a);
+  const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
+  const list=s.nightList||[];
+  $("#t-night").innerHTML=list.length?list.map((i)=>'<tr><td>'+esc(i.repo.split("/")[1])+'</td><td>'+(i.step?'<strong style="color:var(--fg1)">'+esc(i.step.id)+'</strong> '+esc(i.step.id?i.step.text.replace(i.step.id,"").trim():i.step.text):'<span class="muted">'+esc(i.title)+'</span>')+'</td>'
+    +'<td><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a></td>'
+    +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(!i.running&&!i.human&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
+    :'<tr><td class="empty" colspan="4">Nichts auf der Nachtliste.</td></tr>';}
 let CFG=null,CHOICES=[];
 function modelSelect(id,value,allowDefault){
   const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(CHOICES.map((m)=>'<option'+(m===value?" selected":"")+'>'+m+'</option>'));
@@ -624,6 +726,13 @@ async function loadConfig(){
   $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono">→ '+esc(d.effective[r.key])+'</span></td></tr>').join("");
   $("#f-model").outerHTML=modelSelect("f-model",CFG.model||"opus",false);
   $("#f-gate").value=CFG.designGate||"spec";$("#f-dphase").value=String(CFG.designPhase!==false);
+  const A=Object.assign({mode:"individual",roles:{},scope:"label",window:{from:"22:00",to:"06:00"},maxRunsPerNight:10,maxCostPerNight:25},CFG.automation||{});
+  document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.checked=r.value===A.mode);
+  $("#t-auto").innerHTML=AROLES.map(([k,n,stop,auto])=>{const v=(A.roles||{})[k]==="auto"?"auto":"approve";
+    return '<tr><td><strong style="color:var(--fg1)">'+n+'</strong></td><td class="muted">'+stop+'</td><td><span class="tg" data-role="'+k+'"><label><input type="radio" name="ar-'+k+'" value="auto"'+(v==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="ar-'+k+'" value="approve"'+(v==="approve"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">'+auto+', 1 neuer Versuch nach Fehlschlag</span></td></tr>';}).join("")
+    +'<tr><td><strong style="color:var(--fg1)">Merge</strong></td><td class="muted">PR wartet im Review</td><td><span class="tg off"><label><input type="radio" disabled checked>Freigabe durch dich</label></span> <span class="muted" style="font-size:13px">fest</span></td></tr>';
+  $("#a-scope").value=A.scope;$("#a-win").value=A.window?"night":"always";$("#a-from").value=(A.window||{}).from||"22:00";$("#a-to").value=(A.window||{}).to||"06:00";
+  $("#a-runs").value=A.maxRunsPerNight;$("#a-cost").value=A.maxCostPerNight;syncAuto();
   $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;
 }
 async function save(body,msg,btn){
@@ -639,6 +748,20 @@ $("#save-roles").addEventListener("click",(ev)=>{
   save({model,models,designGate:$("#f-gate").value,designPhase:$("#f-dphase").value==="true"},$("#m-roles"),ev.currentTarget);
 });
 $("#save-ops").addEventListener("click",(ev)=>save({maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value},$("#m-ops"),ev.currentTarget));
+function syncAuto(){const all=$('input[name="a-mode"]:checked')?.value==="auto";
+  document.querySelectorAll("#t-auto .tg[data-role]").forEach((t)=>{const ins=[...t.querySelectorAll("input")];
+    if(all&&!t.classList.contains("off")){t.dataset.prev=ins.find((i)=>i.checked)?.value||"approve";ins.forEach((i)=>i.checked=i.value==="auto");}
+    if(!all&&t.classList.contains("off")&&t.dataset.prev)ins.forEach((i)=>i.checked=i.value===t.dataset.prev);
+    t.classList.toggle("off",all);ins.forEach((i)=>i.disabled=all);});
+  $("#a-times").hidden=$("#a-win").value!=="night";}
+document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.addEventListener("change",syncAuto));
+$("#a-win").addEventListener("change",syncAuto);
+$("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode"]:checked')?.value||"individual",roles={};
+  if(mode==="individual")for(const [k] of AROLES)roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";
+  const automation={mode,scope:$("#a-scope").value,window:$("#a-win").value==="night"?{from:$("#a-from").value,to:$("#a-to").value}:null,maxRunsPerNight:+$("#a-runs").value,maxCostPerNight:+$("#a-cost").value};
+  if(mode==="individual")automation.roles=roles;
+  save({automation},$("#m-auto"),ev.currentTarget);});
+$("#a-stop").addEventListener("click",async(ev)=>{await save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget);loadState();});
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
 </script>

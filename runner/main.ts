@@ -10,6 +10,9 @@ import {
 import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
+import {
+  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, nightUsage, nightWindow, onNightList, type Automation,
+} from "./automation.ts";
 
 export type Config = {
   repos: string[];
@@ -43,11 +46,13 @@ export type Config = {
   /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
    *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>). */
   console?: { port?: number; password: string; statusToken?: string };
+  /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
+  automation?: Partial<Automation>;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; auto?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
 export type Phase = "check" | "design" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
@@ -82,12 +87,14 @@ export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
 export const factoryLogin = () => FACTORY_LOGIN;
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
-export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string };
+export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean };
 /** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
 export type PlanInfo = { state: "ok" | "missing" | "error"; plan?: Plan; url?: string; error?: string; checkedAt: string };
 export const consoleState = {
   issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), nightlyIssues: new Map<string, NightlyIssue[]>(),
   lastTickAt: "", lastError: "",
+  /** Stand der Automatik nach dem letzten Durchlauf: Fenster, Verbrauch der Nacht, warum gerade nichts startet */
+  night: { inside: false, start: "", runs: 0, costUsd: 0, running: 0, blocked: "" },
 };
 
 // ---------- Nächtliche Testläufe ----------
@@ -184,7 +191,7 @@ export function redact(text: string): string {
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
 /** designSha = Commit, mit dem die Architektur design.md festgelegt hat. Die Umsetzung darf design.md danach nicht ändern. */
-type IssueState = { lostRetries?: number; designSha?: string };
+type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -355,6 +362,7 @@ export async function listContainers(): Promise<Container[]> {
       phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
       mode: info.Config.Labels["sf.mode"] ?? "new",
       model: info.Config.Labels["sf.model"],
+      auto: info.Config.Labels["sf.auto"] === "1",
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -362,7 +370,7 @@ export async function listContainers(): Promise<Container[]> {
   return result;
 }
 
-export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string): string {
+export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string, auto = false): string {
   const modeText: Record<Mode, string> = {
     new: "Neuer Lauf",
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
@@ -405,6 +413,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
     ``, `## Verlauf`, ``, comments || "_(keine Kommentare)_",
     ``, `Folge dem Factory-Playbook aus deinem System-Prompt. ${start}${plan}`,
+    ...(auto ? [``, AUTO_PROMPT] : []),
   ].join("\n");
 }
 
@@ -469,13 +478,15 @@ function hashPath(hash: Hash, root: string, rel: string) {
   hash.update(`${rel}:${st.mode & 0o111}\n`).update(readFileSync(abs));
 }
 
-async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string) {
+/** opts.auto = Lauf zählt fürs Nachtbudget; opts.noQuestions = Rolle arbeitet ohne Rückfrage */
+async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
+  opts: { auto?: boolean; noQuestions?: boolean } = {}) {
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
   chownSync(dir, CONTAINER_UID, CONTAINER_UID);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
-  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
+  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
 
   if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
@@ -496,6 +507,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await docker([
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${modelFor(cfg, phase)}`,
+    "--label", `sf.auto=${opts.auto ? 1 : 0}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
@@ -503,7 +515,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo, `factory/${issue.number}`),
   ], { GH_TOKEN: ghToken });
-  log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name });
+  log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
 }
 
 /** Nach dem Architektur-Lauf: Ist der gemeldete Stand gepusht? Liefert den Commit oder einen Grund. */
@@ -595,7 +607,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase),
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase), auto: !!c.auto,
   }) + "\n");
 
   if (ended) {
@@ -796,7 +808,8 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
   await syncBoard(cfg, issue.url, "failed");
   await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
-  setState(cfg, repo, issue.number, s.designSha ? { designSha: s.designSha } : {});
+  // autoRetries bleibt stehen, sonst könnten verlorene Läufe und Automatik-Neustarts einander endlos anstoßen
+  setState(cfg, repo, issue.number, { ...(s.designSha ? { designSha: s.designSha } : {}), ...(s.autoRetries ? { autoRetries: s.autoRetries } : {}) });
   return false;
 }
 
@@ -806,7 +819,10 @@ export const labelState = (issue: { labels: { name: string }[] }) => {
   return { designOk: names.has(DESIGN_OK_LABEL) };
 };
 
-async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
+/** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster und was in dieser Nacht schon verbraucht ist */
+type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string };
+
+async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }, night: Night) {
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
@@ -847,6 +863,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     const flags = labelState(issue);
+    const auto = (role: Phase) => autoFor(night.a, role, issue, night.inside);
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
@@ -885,7 +902,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "approved") phase = cfg.designPhase !== false ? "design" : "build";
     else if (current === "designing") { phase = "design"; mode = "retry"; lost = true; }       // Architektur-Job verloren
     else if (current === "design_review") {
-      if (flags.designOk) {
+      if (flags.designOk || auto("design")) {
+        if (!flags.designOk) log("auto:design-ok", { repo, issue: issue.number });
         await gh(["issue", "edit", String(issue.number), "-R", repo, "--remove-label", DESIGN_OK_LABEL]).catch(() => {});
         await setStage(repo, issue, "designed");
         phase = "build";
@@ -902,6 +920,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
     else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
+    else if (current === "failed" && auto((marker?.phase as Phase) ?? "build")
+      && (getState(cfg, repo, issue.number).autoRetries ?? 0) < AUTO_RETRIES && slots.free > 0) {
+      // Automatik: einmal von selbst neu versuchen, danach entscheidet der Mensch
+      phase = (marker?.phase as Phase) ?? "build"; mode = "retry";
+    }
     else if (answered && current === "review") {
       prUrl = (await findPr(repo, issue.number, "open"))?.url;
       if (prUrl) { phase = "build"; mode = "change-request"; }
@@ -909,21 +932,36 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
+    // Nachtliste: startet nur im Nachtfenster und nur, solange das Budget der Nacht reicht
+    if (night.a.paused) continue;
+    if (onNightList(issue) && !night.inside) continue;
+    const autoRun = inScope(night.a, issue, night.inside);
+    if (autoRun) {
+      const b = budgetLeft(night.a, night.usage, night.running);
+      if (!b.ok) { if (!night.blocked) log("auto:budget", { reason: b.reason }); night.blocked = b.reason!; continue; }
+    }
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
+    if (current === "failed" && !answered) {
+      const s = getState(cfg, repo, issue.number);
+      setState(cfg, repo, issue.number, { ...s, autoRetries: (s.autoRetries ?? 0) + 1 });
+      log("auto:retry", { repo, issue: issue.number, phase });
+    }
+    const opts = { auto: autoRun, noQuestions: auto(phase) };
 
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
       const reworks = reworksSinceApproval(issue);
       const last = reworks >= cfg.maxReworks;
       await launch(cfg, repo, issue, "accept", mode, prUrl,
-        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`);
+        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`, opts);
     } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl);
+      await launch(cfg, repo, issue, phase, mode, prUrl, undefined, opts);
     }
     slots.free--;
+    if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new" })));
+  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i) })));
   if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
     try {
       consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",
@@ -935,6 +973,18 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
 
 async function tick(cfg: Config) {
   let containers = await listContainers();
+  const a = automationOf(cfg);
+
+  // Not-Aus aus der Konsole: laufende Agent-Läufe sofort abbrechen, nichts Neues starten
+  if (a.paused) {
+    for (const c of containers.filter((c) => c.running)) {
+      log("job:stopped", { repo: c.repo, issue: c.issue, reason: "Not-Aus" });
+      await docker(["kill", c.name]).catch(() => {});
+      await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, "Not-Aus in der Konsole.")
+        .catch((e) => log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) }));
+    }
+    containers = await listContainers();
+  }
 
   // 1. Beendete Container auswerten, zu lange laufende stoppen und als Fehlschlag erfassen
   for (const c of containers) {
@@ -953,18 +1003,27 @@ async function tick(cfg: Config) {
   }
   containers = (await listContainers()).filter((c) => c.running);
   const improving = await improveRunning(cfg);
-  const slots = { free: cfg.maxParallel - containers.length - (improving ? 1 : 0) };
+  const slots = { free: a.paused ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0) };
+  const win = nightWindow(new Date(), a.window);
+  const night: Night = {
+    a, inside: win.inside, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : "",
+    usage: nightUsage(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", win.start),
+  };
 
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
   for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
   for (const r of consoleState.nightlyIssues.keys()) if (!cfg.repos.includes(r)) consoleState.nightlyIssues.delete(r);
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
-    try { await tickRepo(cfg, repo, containers, slots); }
+    try { await tickRepo(cfg, repo, containers, slots, night); }
     catch (e) { log("repo:error", { repo, error: String(e) }); }
   }
 
-  await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
+  consoleState.night = {
+    inside: win.inside, start: win.start.toISOString(), runs: night.usage.runs, costUsd: night.usage.costUsd,
+    running: night.running, blocked: night.blocked,
+  };
+  if (!a.paused) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
 }
 
 async function main() {
