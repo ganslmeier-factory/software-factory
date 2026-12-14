@@ -114,20 +114,6 @@ export function weekStats(metrics: string, now = Date.now()) {
   };
 }
 
-/** Die letzten `n` beendeten Läufe aus metrics.jsonl, neueste zuerst. Grundlage für „Zuletzt beendet“. */
-export function recentRuns(metrics: string, n = 10) {
-  const out: { t: string; repo: string; issue: number; phase: string; mode: string; status: string; seconds: number | null; model: string }[] = [];
-  const lines = metrics.split("\n");
-  for (let i = lines.length - 1; i >= 0 && out.length < n; i--) {
-    let r: any;
-    try { r = JSON.parse(lines[i]); } catch { continue; }
-    if (!r || typeof r.t !== "string" || !Number.isFinite(Date.parse(r.t))) continue;
-    out.push({ t: r.t, repo: String(r.repo ?? ""), issue: Number(r.issue) || 0, phase: String(r.phase ?? ""), mode: String(r.mode ?? ""),
-      status: String(r.status ?? ""), seconds: Number.isFinite(r.seconds) ? r.seconds : null, model: String(r.model ?? "") });
-  }
-  return out;
-}
-
 /** Was ein laufender Job zuletzt getan hat, aus seinem claude.jsonl (stream-json von Claude Code). Neueste Schritte zuerst. */
 export function jobActivity(stream: string, n = 15) {
   const steps: { kind: "tool" | "note"; tool?: string; text: string }[] = [];
@@ -331,11 +317,6 @@ async function state(cfg: Config) {
         designPhase: cfg.designPhase !== false, tasks: tasks?.tasks, tasksFile: tasks?.file,
       }),
     }; }),
-    recent: recentRuns(metrics, 10).map((r) => ({
-      ...r, title: title(r.repo, r.issue)?.title ?? "", url: title(r.repo, r.issue)?.url ?? "",
-      statusName: STATUS[r.status]?.name ?? (r.status === "unresolved" ? "Ungeklärt" : r.status),
-      ok: r.status !== "failed",
-    })),
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
@@ -481,7 +462,7 @@ select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);out
 .msg{font-size:13px}.msg.ok{color:var(--success)}.msg.err{color:var(--signal)}
 details.fold>summary{display:flex;align-items:baseline;gap:16px;cursor:pointer;list-style:none}details.fold>summary::-webkit-details-marker{display:none}
 details.fold>summary::before{content:"▸";color:var(--fg3);transition:transform .15s ease-out}details.fold[open]>summary::before{transform:rotate(90deg)}
-details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:8px}#recent-sum{font-size:13px}
+details.fold>summary .eyebrow{margin:0}details.fold[open]>summary{margin-bottom:8px}
 tr.sub td{padding-top:0}#t-run tr:has(+tr.sub) td{border-bottom:0}
 .warn{color:var(--signal)}ol.steps{list-style:none;margin:0;padding:0;max-height:360px;overflow:auto}
 ol.steps li{padding:4px 0;border-bottom:1px solid var(--border-1);font-size:13px;overflow-wrap:anywhere}ol.steps li:first-child{font-weight:600}
@@ -520,13 +501,11 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   </div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert. Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
-  <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
-  <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
-  <details class="card fold" id="d-recent" open><summary><span class="eyebrow">Zuletzt beendet</span><span class="muted" id="recent-sum"></span></summary><table><thead><tr><th>Issue</th><th>Phase</th><th>Ergebnis</th><th>Dauer</th><th>Ende</th></tr></thead><tbody id="t-recent"></tbody></table>
-  <p class="hint">Die letzten zehn abgeschlossenen Läufe. Hängt die Factory, bleibt diese Liste stehen, während „Läuft gerade“ über das Zeitlimit wächst oder „Letzter Durchlauf“ oben rechts alt wird. Bei einem laufenden Job zeigt „Letzte Aktion vor …“ ab 10 Minuten Stillstand rot.</p></details>
+  <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
+  <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
 </section>
 <section id="rollen" hidden>
   <div class="card">
@@ -598,8 +577,6 @@ async function loadState(){
       +'<tr class="sub"><td colspan="5">'+taskList(key,j.progress,openRuns)+'<details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
       +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
       +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
-    $("#recent-sum").textContent=s.recent.length?"Letzter Lauf beendet "+clock(s.recent[0].t)+(s.recent[0].ok?"":" · fehlgeschlagen"):"";
-    $("#t-recent").innerHTML=s.recent.length?s.recent.map((r)=>'<tr><td><span class="dot '+(r.ok?"run":"err")+'" style="display:inline-block;margin-right:8px"></span>'+link(r)+'<div class="muted">'+esc(r.title)+'</div></td><td>'+esc(PHASE[r.phase]||r.phase)+'</td><td><span class="pill">'+esc(r.statusName)+'</span></td><td class="mono">'+dur(r.seconds)+'</td><td class="mono">'+esc(clock(r.t))+'</td></tr>').join(""):'<tr><td class="empty">Noch kein Lauf beendet.</td></tr>';
     const row=(i,cls)=>'<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span>'+link({...i,issue:i.number})+' <span class="muted">'+esc(i.title)+'</span></td><td style="text-align:right"><span class="pill">'+esc(i.stageName)+'</span></td></tr>';
     const you=s.issues.filter((i)=>i.human),wait=s.issues.filter((i)=>!i.human);
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
@@ -662,8 +639,6 @@ $("#save-roles").addEventListener("click",(ev)=>{
   save({model,models,designGate:$("#f-gate").value,designPhase:$("#f-dphase").value==="true"},$("#m-roles"),ev.currentTarget);
 });
 $("#save-ops").addEventListener("click",(ev)=>save({maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value},$("#m-ops"),ev.currentTarget));
-const fold=$("#d-recent");if(localStorage.getItem("fold-recent")==="zu")fold.open=false;
-fold.addEventListener("toggle",()=>localStorage.setItem("fold-recent",fold.open?"auf":"zu"));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
 </script>

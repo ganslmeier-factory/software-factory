@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
-import { applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, recentRuns, weekStats, writeConfig } from "./console.ts";
+import { applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -70,17 +70,6 @@ test("Konsole: Wochenzahlen", () => {
   assert.equal(s.costUsd, 3);
 });
 
-test("Konsole: letzte beendete Läufe, neueste zuerst", () => {
-  const m = (t: string, issue: number, status: string) => JSON.stringify({ t, repo: "o/r", issue, phase: "build", mode: "new", status, seconds: 300, model: "opus" });
-  const text = [m("2026-12-12T08:00:00Z", 1, "accepting"), m("2026-12-12T09:00:00Z", 2, "failed"), "kaputt",
-    m("2026-12-12T10:00:00Z", 3, "accepting"), m("2026-12-12T11:00:00Z", 4, "review"), ""].join("\n");
-  const r = recentRuns(text, 3);
-  assert.deepEqual(r.map((x) => x.issue), [4, 3, 2]);
-  assert.equal(r[2].status, "failed");
-  assert.equal(r[0].seconds, 300);
-  assert.deepEqual(recentRuns(""), []);
-});
-
 test("Konsole: Schritte eines laufenden Jobs aus claude.jsonl", () => {
   const a = (content: any[]) => JSON.stringify({ type: "assistant", message: { content } });
   const text = [JSON.stringify({ type: "system", subtype: "init" }),
@@ -122,11 +111,10 @@ test("Konsole: HTTP mit Anmeldung, Schutz vor fremden Formularen, Speichern", as
   assert.equal(JSON.parse(readFileSync(path, "utf8")).models.build, "sonnet");
   const bad = await h(new Request("http://x/api/config", { method: "POST", headers: { ...auth, "x-factory-console": "1" }, body: '{"maxParallel":0}' }));
   assert.equal(bad.status, 400);
-  appendFileSync(join(dir, "metrics.jsonl"), JSON.stringify({ t: "2026-12-12T11:00:00Z", repo: "o/r", issue: 7, phase: "accept", status: "failed", seconds: 60 }) + "\n");
+  appendFileSync(join(dir, "metrics.jsonl"), JSON.stringify({ t: new Date().toISOString(), repo: "o/r", issue: 7, phase: "accept", status: "failed", seconds: 60 }) + "\n");
   const st = await (await h(new Request("http://x/api/state", { headers: auth }))).json();
-  assert.equal(st.recent.length, 1);
-  assert.equal(st.recent[0].statusName, "Fehlgeschlagen");
-  assert.equal(st.recent[0].ok, false);
+  assert.equal(st.recent, undefined); // „Zuletzt beendet“ gibt es nicht mehr
+  assert.equal(st.stats.failed, 1);
 });
 
 test("Konsole: Nightly aus Status-Datei, offene Issues, überfällig", () => {
