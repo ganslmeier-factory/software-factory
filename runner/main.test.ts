@@ -339,3 +339,23 @@ test("buildPrompt: Automatik-Hinweis nur, wenn die Rolle ohne Rückfrage arbeite
   assert.ok(p.includes("„Annahmen“"));
   assert.ok(p.includes("Merge, Deploy"));
 });
+
+test("Vorschau: nach zwei Abstürzen desselben Stands kein Neustart mehr, neuer Stand startet wieder", async () => {
+  const { previewMayRestart } = await import("./main.ts");
+  const m = new Map<string, number>();
+  assert.equal(previewMayRestart(m, "a/b#1@x", false), true);
+  assert.equal(previewMayRestart(m, "a/b#1@x", true), true);
+  assert.equal(previewMayRestart(m, "a/b#1@x", true), false);
+  assert.equal(previewMayRestart(m, "a/b#1@x", false), false);
+  assert.equal(previewMayRestart(m, "a/b#1@y", false), true);
+});
+
+test("preview.sh bricht ohne Startbefehl und ohne package.json mit klarer Meldung ab", () => {
+  const d = tmp();
+  mkdirSync(join(d, ".factory"));
+  writeFileSync(join(d, ".factory/setup.json"), '{"install":"true"}');
+  const script = readFileSync(join(import.meta.dirname, "../image/preview.sh"), "utf8").replace("cd /app", `cd ${d}`);
+  const r = spawnSync("bash", ["-c", script], { encoding: "utf8" });
+  assert.equal(r.status, 3);
+  assert.match(r.stderr, /Keine Vorschau möglich/);
+});
