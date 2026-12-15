@@ -635,6 +635,14 @@ const INTERNAL_PORT = (slot: number) => 5000 + slot; // nur lokal, dahinter läu
 let caddyHash: string | null = null;
 let caddyFresh = false; // Caddy einmal pro Runner-Start neu aufsetzen (Konfiguration kann sich geändert haben)
 const previewNoticePosted = new Set<string>();
+/** Abstürze je Vorschau und Stand (repo#issue@sha). Nach PREVIEW_MAX_CRASHES startet der Runner sie für diesen Stand nicht mehr neu. */
+const previewCrashes = new Map<string, number>();
+export const PREVIEW_MAX_CRASHES = 2;
+/** Soll die Vorschau für diesen Stand noch einmal starten? Zählt den Absturz mit. */
+export function previewMayRestart(crashes: Map<string, number>, key: string, crashed: boolean): boolean {
+  if (crashed) crashes.set(key, (crashes.get(key) ?? 0) + 1);
+  return (crashes.get(key) ?? 0) < PREVIEW_MAX_CRASHES;
+}
 
 type Preview = { name: string; repo: string; issue: number; sha: string; slot: number; running: boolean };
 
@@ -696,6 +704,12 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   for (const p of previews) {
     const w = wanted.get(p.issue);
     if (!w || w.sha !== p.sha || !p.running) {
+      const crashed = !!w && w.sha === p.sha && !p.running;
+      if (crashed) {
+        const tail = redact((await docker(["logs", "--tail", "15", p.name]).catch(() => "")).trim().slice(-1200));
+        const again = previewMayRestart(previewCrashes, `${repo}#${p.issue}@${p.sha}`, true);
+        log("preview:crashed", { repo, issue: p.issue, restart: again, tail });
+      }
       await docker(["rm", "-f", p.name]).catch(() => {});
       rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
       log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener PR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
@@ -708,6 +722,8 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
   for (const [issueNr, pr] of wanted) {
     if (previews.some((p) => p.issue === issueNr)) continue;
+    // Stürzt die Vorschau für denselben Stand wiederholt ab (z. B. kein Startbefehl im Repo), nicht endlos neu starten
+    if (!previewMayRestart(previewCrashes, `${repo}#${issueNr}@${pr.sha}`, false)) continue;
     const slot = Array.from({ length: max }, (_, i) => i + 1).find((s) => !usedSlots.has(s));
     if (!slot) { log("preview:no-slot", { repo, issue: issueNr }); continue; }
     usedSlots.add(slot);
