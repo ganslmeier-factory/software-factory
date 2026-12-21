@@ -142,6 +142,8 @@ Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.t
 "designGate": "spec"
 ```
 
+`opus`, `sonnet` und `haiku` nehmen die Version, die das Claude Code im Job-Image dafür vorsieht. `claude-opus-5-6` und `claude-sonnet-5-6` legen die Version fest und brauchen Claude Code ab 2.1.354 im Job-Image. Prüfen: `docker run --rm --entrypoint claude software-factory-job:latest --version`. Ist es älter, das Image ohne Cache neu bauen: `docker build --no-cache -t software-factory-job:latest -f image/Dockerfile .`
+
 **Abarbeitungsplan (Pflicht).** Jedes angebundene Repo braucht im Hauptverzeichnis eine `PLAN.md`. Fehlt sie, nimmt die Factory dort keine neuen Issues an: Sie setzt das Issue einmal auf *Rückfrage* mit einem Hinweis und macht von selbst weiter, sobald die Datei auf dem Standard-Branch liegt. Laufende Issues sind nicht betroffen.
 
 ```markdown

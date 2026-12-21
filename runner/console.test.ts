@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
-import { applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
+import { MODEL_CHOICES, applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -22,6 +22,16 @@ test("Konsole: erlaubte Felder werden übernommen, Rest bleibt", () => {
   assert.deepEqual(config.repos, ["a/b"]);
   assert.equal(config.preview.password, "geheim");
   assert.equal(base.model, "opus"); // Original unverändert
+});
+
+test("Konsole: jede Modellauswahl lässt sich speichern, feste Versionen sind dabei", () => {
+  for (const m of ["opus", "sonnet", "haiku", "claude-opus-5-6", "claude-sonnet-5-6"]) assert.ok(MODEL_CHOICES.includes(m), m);
+  for (const m of MODEL_CHOICES) {
+    const { config, errors } = applyConfigUpdate(base, { model: m, models: { design: m } });
+    assert.deepEqual(errors, []);
+    assert.equal(config.model, m);
+    assert.equal(config.models.design, m);
+  }
 });
 
 test("Konsole: ungültige oder fremde Felder werden abgelehnt", () => {

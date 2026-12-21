@@ -24,7 +24,7 @@ export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
   { key: "accept", name: "Abnahme", what: "Prüft unabhängig jedes Kriterium" },
   { key: "improve", name: "Verbesserung", what: "Schlägt Verbesserungen an der Factory vor" },
 ];
-export const MODEL_CHOICES = ["opus", "sonnet", "haiku"];
+export const MODEL_CHOICES = ["opus", "claude-opus-5-6", "sonnet", "claude-sonnet-5-6", "haiku"];
 
 // ---------- Einstellungen prüfen und schreiben ----------
 
