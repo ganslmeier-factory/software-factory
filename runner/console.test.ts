@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
-import { MODEL_CHOICES, applyConfigUpdate, authorized, handler, statusAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
+import { MODEL_CHOICES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -190,12 +190,12 @@ test("Kachel: Plätze, Schritt der aktuellen Phase, Gesamtplan", () => {
 });
 
 test("Kachel: Token nur als Bearer und exakt", () => {
-  assert.ok(statusAuthorized("Bearer abc123", "abc123"));
-  assert.ok(!statusAuthorized("Bearer abc12", "abc123"));
-  assert.ok(!statusAuthorized("Basic abc123", "abc123"));
-  assert.ok(!statusAuthorized("Bearer ", ""));
-  assert.ok(statusAuthorized("Bearer 123456", 123456));
-  assert.ok(!statusAuthorized("Bearer x", { a: 1 }));
+  assert.ok(tokenAuthorized("Bearer abc123", "abc123"));
+  assert.ok(!tokenAuthorized("Bearer abc12", "abc123"));
+  assert.ok(!tokenAuthorized("Basic abc123", "abc123"));
+  assert.ok(!tokenAuthorized("Bearer ", ""));
+  assert.ok(tokenAuthorized("Bearer 123456", 123456));
+  assert.ok(!tokenAuthorized("Bearer x", { a: 1 }));
 });
 
 test("Kachel: Heimdall-Protokoll (wie Home Assistant) und /api/status", async () => {

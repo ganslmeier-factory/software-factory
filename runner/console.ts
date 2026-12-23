@@ -15,6 +15,7 @@ import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
 import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf } from "./automation.ts";
+import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
@@ -127,6 +128,7 @@ export function publicConfig(c: Record<string, any>) {
   if (out.preview?.password) out.preview.password = "***";
   if (out.console?.password) out.console.password = "***";
   if (out.console?.statusToken) out.console.statusToken = "***";
+  if (out.console?.activityToken) out.console.activityToken = "***";
   return out;
 }
 
@@ -265,8 +267,8 @@ export function authorized(header: string | null, password: string): boolean {
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
-/** Lesezugriff für Dashboards (Heimdall): eigenes Token als Bearer, damit das Konsolen-Passwort dort nicht liegen muss. */
-export function statusAuthorized(header: string | null, token: unknown): boolean {
+/** Zugriff mit eigenem Token als Bearer (Status für Dashboards, Meldungen von außen), damit das Konsolen-Passwort dort nicht liegen muss. */
+export function tokenAuthorized(header: string | null, token: unknown): boolean {
   // Zahl statt Text in config.json soll nicht zum Absturz führen
   const t = typeof token === "string" || typeof token === "number" ? String(token) : "";
   if (!header?.startsWith("Bearer ") || !t) return false;
@@ -379,11 +381,13 @@ async function state(cfg: Config) {
     nightList: nightList(issues, consoleState.plans, busy),
     projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy)),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
+    activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
     stats: weekStats(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: factoryLogin() || "unbekannt",
       preview: cfg.preview ? "an" : "aus",
+      activity: cfg.console?.activityToken ? "an" : "aus",
     },
   };
 }
@@ -421,7 +425,7 @@ function handle(path: string) {
       || (req.method === "POST" && url.pathname === "/api/template");
     if (isStatus) {
       const h = req.headers.get("authorization");
-      if (!statusAuthorized(h, cfg.console?.statusToken ?? "") && !authorized(h, cfg.console?.password ?? "")) {
+      if (!tokenAuthorized(h, cfg.console?.statusToken ?? "") && !authorized(h, cfg.console?.password ?? "")) {
         return json({ message: "Token fehlt oder falsch" }, 401);
       }
       if (url.pathname === "/api/") return json({ message: "API running." });
@@ -432,6 +436,22 @@ function handle(path: string) {
       const text = tileValue(typeof body?.template === "string" ? body.template.slice(0, 100) : "", s);
       // Heimdall setzt den Text ungefiltert ins HTML
       return new Response(escHtml(text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+    }
+    // Meldungen von anderen Rechnern: eigenes Token, das sonst nichts öffnet. Ohne Token in der Config aus.
+    if (req.method === "POST" && url.pathname === "/api/activity") {
+      if (!tokenAuthorized(req.headers.get("authorization"), cfg.console?.activityToken ?? "")) return json({ errors: ["Token fehlt oder falsch"] }, 401);
+      if (Number(req.headers.get("content-length") ?? 0) > ACTIVITY_MAX_BYTES) return json({ errors: ["Meldung zu groß"] }, 413);
+      const text = await req.text();
+      if (Buffer.byteLength(text) > ACTIVITY_MAX_BYTES) return json({ errors: ["Meldung zu groß"] }, 413);
+      let report: unknown;
+      try { report = JSON.parse(text); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
+      // {"ping": true} prüft nur Adresse und Token
+      if ((report as any)?.ping === true) return json({ ok: true });
+      // Ab hier ohne await, damit sich gleichzeitige Meldungen nicht überschreiben
+      const { list, error, status } = applyReport(readActivities(cfg.dataDir), report);
+      if (error) return json({ errors: [error] }, status);
+      writeActivities(cfg.dataDir, list);
+      return json({ ok: true });
     }
     if (!authorized(req.headers.get("authorization"), cfg.console?.password ?? "")) {
       return new Response("Anmeldung erforderlich", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Factory-Konsole", charset="UTF-8"' } });
@@ -571,6 +591,8 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert · ☾ Automatik = für die automatische Umsetzung freigegeben (Issue mit Label <span class="mono">auto</span>). Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
+  <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
+  <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
   <div class="card"><p class="eyebrow">Du bist dran</p><table><tbody id="t-you"></tbody></table></div>
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
   <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
@@ -671,6 +693,14 @@ async function loadState(){
     $("#t-you").innerHTML=you.length?you.map((i)=>row(i,i.stage==="failed"?"err":"you")).join(""):'<tr><td class="empty">Nichts offen.</td></tr>';
     $("#t-wait").innerHTML=wait.length?wait.map((i)=>row(i,"")).join(""):'<tr><td class="empty">Keine Warteschlange.</td></tr>';
     renderNight(s);
+    const ACT={running:["Läuft","run"],ok:["Fertig","run"],failed:["Fehlgeschlagen","err"],cancelled:["Abgebrochen","err"],lost:["Ohne Abschluss",""]};
+    const act=(a)=>{const [label,cls]=a.stale?["Keine Meldung","you"]:ACT[a.state]||["Unbekannt",""],live=a.state==="running";
+      return '<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(a.project)+'</strong><div class="muted">'+esc(a.title)+'</div></td>'
+        +'<td>'+esc((live?a.step:a.summary||a.step)||"–")+'</td>'
+        +'<td><span class="pill">'+esc(label)+'</span>'+(a.stale?'<div class="warn">seit '+ago(a.updatedAt)+'</div>':'')+'</td>'
+        +'<td class="mono" title="Start '+esc(clock(a.startedAt))+'">'+(live?ago(a.startedAt):dur(Math.round((Date.parse(a.finishedAt||a.updatedAt)-Date.parse(a.startedAt))/1000))+'<div class="muted">'+esc(clock(a.finishedAt||a.updatedAt))+'</div>')+'</td></tr>';};
+    const acts=[...s.activities.running,...s.activities.recent];
+    $("#t-act").innerHTML=acts.length?acts.map(act).join(""):'<tr><td class="empty" colspan="4">'+(s.activities.enabled?'Gerade nichts gemeldet.':'Noch nicht eingerichtet: <span class="mono">sudo ./scripts/activity-token.sh</span> auf diesem Server.')+'</td></tr>';
     const NRES={passed:["Bestanden","run"],failed:["Fehlgeschlagen","err"],running:["Läuft","you"],unknown:["Unbekannt",""]};
     $("#t-nightly").innerHTML=(s.nightly||[]).map((n)=>{const [label,cls]=NRES[n.state]||NRES.unknown,dauer=n.startedAt&&n.finishedAt?dur(Math.round((Date.parse(n.finishedAt)-Date.parse(n.startedAt))/1000)):"";
       return '<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(n.repo.split("/")[1])+'</strong><div class="muted">'+esc(n.name)+'</div></td>'
@@ -697,7 +727,7 @@ async function loadState(){
         +'<a class="muted" href="'+esc(r.planUrl)+'" target="_blank" rel="noopener">PLAN.md</a></summary>'
         +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
-    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
+    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
     $("#stamp").innerHTML=(s.lastError?'<span style="color:var(--signal)">Letzter Durchlauf mit Fehler</span><br>':'')+(age==null?"Runner startet …":"Letzter Durchlauf vor "+(age<90?age+" s":Math.round(age/60)+" min"));
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}

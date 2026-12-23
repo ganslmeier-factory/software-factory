@@ -44,8 +44,9 @@ export type Config = {
   /** Halt nach dem Design: "spec" = wie in requirements.md ("Design-Freigabe: ja"), "always", "never". Standard: "spec" */
   designGate?: "spec" | "always" | "never";
   /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
-   *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>). */
-  console?: { port?: number; password: string; statusToken?: string };
+   *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>).
+   *  activityToken: nur Melden an /api/activity (siehe activity.ts). */
+  console?: { port?: number; password: string; statusToken?: string; activityToken?: string };
   /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
   automation?: Partial<Automation>;
 };
