@@ -123,7 +123,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/activity.test.ts` (Node 22.6+, ohne GitHub und Docker).
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -186,6 +186,24 @@ Einrichtung in Heimdall: Anwendung hinzufügen, Typ *HomeAssistant*, URL `http:/
 ```
 
 Nach dem Update `./scripts/add-repo.sh <repo>` erneut ausführen, damit die Labels für Design und `design-ok` angelegt werden.
+
+**Aktivitäten außerhalb der Factory.** Rollouts, Wartung oder Testläufe auf anderen Rechnern erscheinen in der Konsole in der Karte „Außerhalb der Factory“, für jedes Projekt gleich. Der andere Rechner meldet sich bei der Factory, nie umgekehrt: Die Factory führt nichts aus und braucht keinen Zugang zu Zielsystemen. Übertragen werden Projekt, Titel, Schritt, Ergebnis und Zeiten, keine Ausgaben; Namen von Ansible-Aufgaben mit `no_log` bleiben verdeckt.
+
+1. Auf dem Server einmal `sudo ./scripts/activity-token.sh`. Das Token (`console.activityToken`) erlaubt nur das Melden, sonst nichts.
+2. Auf dem Rechner einmal `./scripts/install-activity-client.sh http://<server>:8088` und das Token eingeben.
+3. Pro Projekt eine `.factory/activity.json` mit `{ "project": "Mein Projekt" }`.
+
+Danach meldet sich jedes `ansible-playbook` in diesem Projekt von selbst. Alles andere meldet der Befehl `factory-activity`:
+
+```bash
+factory-activity run --title "Lasttest" -- ./lasttest.sh   # Exit-Code bleibt erhalten
+id=$(factory-activity start --title "Datenbank umziehen")  # Handarbeit in Schritten
+factory-activity step "$id" "Tabellen kopieren"
+factory-activity end "$id" ok --summary "12 Tabellen"
+factory-activity check                                     # Adresse und Token prüfen
+```
+
+Ist die Factory nicht erreichbar, läuft die Arbeit unverändert weiter. Bleibt ein Lauf fünf Minuten still (nach `start` zwei Stunden), steht dort „Keine Meldung“. Eigene Werkzeuge melden direkt per `POST /api/activity` mit `Authorization: Bearer <activityToken>` und JSON: `id` (selbst gewählt, 8 bis 64 Zeichen), `project`, `title`, dazu optional `step`, `state` (`running`, `ok`, `failed`, `cancelled`), `summary`, `ttlSeconds`. Die Konsole spricht HTTP ohne Verschlüsselung, also nur im eigenen Netz oder über VPN nutzen.
 
 **Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design gibt sich selbst frei (wie `design-ok`), und nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Die Factory merged nie selbst und deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
 
