@@ -29,17 +29,27 @@ const { chromium } = require("playwright");
 })().catch(e => { console.error(e.message); process.exit(1); });
 ' "$URL" "$FILE" "$WIDTH" "$HEIGHT"
 
-# Hochladen auf den Branch "factory-assets" (wird bei Bedarf angelegt)
 ASSET_BRANCH="factory-assets"
+REMOTE_PATH="screenshots/issue-$ISSUE/$(date +%s)-$SLUG.png"
+IMAGE_LINE="![${CAPTION}](https://github.com/$REPO/blob/$ASSET_BRANCH/$REMOTE_PATH?raw=true)"
+
+# Die Abnahme darf als GitHub App nichts ins Repo schreiben. Der Runner lädt ihre Bilder nach dem Lauf hoch.
+if [ -n "${FACTORY_SHOTS_LATER:-}" ]; then
+  mkdir -p /work/screenshots/upload
+  cp "$FILE" "/work/screenshots/upload/${REMOTE_PATH##*/}"
+  echo "$IMAGE_LINE"
+  exit 0
+fi
+
+# Hochladen auf den Branch "factory-assets" (wird bei Bedarf angelegt)
 if ! gh api "repos/$REPO/branches/$ASSET_BRANCH" >/dev/null 2>&1; then
   DEFAULT=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
   BASE_SHA=$(gh api "repos/$REPO/git/ref/heads/$DEFAULT" --jq .object.sha)
   gh api "repos/$REPO/git/refs" -f ref="refs/heads/$ASSET_BRANCH" -f sha="$BASE_SHA" >/dev/null
 fi
-REMOTE_PATH="screenshots/issue-$ISSUE/$(date +%s)-$SLUG.png"
 base64 -w0 "$FILE" > /tmp/shot.b64
 jq -n --arg msg "Screenshot für #$ISSUE: $CAPTION" --arg branch "$ASSET_BRANCH" --rawfile content /tmp/shot.b64 \
   '{message:$msg, branch:$branch, content:$content}' \
   | gh api -X PUT "repos/$REPO/contents/$REMOTE_PATH" --input - >/dev/null
 
-echo "![${CAPTION}](https://github.com/$REPO/blob/$ASSET_BRANCH/$REMOTE_PATH?raw=true)"
+echo "$IMAGE_LINE"

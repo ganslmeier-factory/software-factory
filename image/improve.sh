@@ -7,10 +7,7 @@ set -euo pipefail
 MODEL="${MODEL:-opus}"
 export PHASE=improve
 
-gh auth setup-git >/dev/null
-GH_LOGIN=$(gh api user --jq .login); GH_ID=$(gh api user --jq .id)
-git config --global user.name "$GH_LOGIN (Software Factory)"
-git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
+factory-git-setup
 
 rm -rf /work/repo
 gh repo clone "$REPO" /work/repo -- --quiet

@@ -26,7 +26,7 @@ READ = {
 }
 FREE = {"pr": {"create", "edit", "comment", "ready"}}
 READ_ANY = {"search", "status", "browse", "help", "version", "completion", "--version", "--help"}
-STEER_LABEL = re.compile(r"^(factory(:.*)?|auto|design-ok)$", re.I)
+STEER_LABEL = re.compile(r"^(factory(:.*)?|auto|design-ok|spec-ok)$", re.I)
 MERGE_GQL = re.compile(r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch", re.I)
 MERGE_PATH = re.compile(r"(/pulls/[^/]+/merge|/merges)/?$")
 

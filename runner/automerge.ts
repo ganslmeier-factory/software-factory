@@ -8,7 +8,7 @@
 // Gemergt wird nur genau der Stand, den die Abnahme mit grünen Pflicht-Checks bestanden hat. Alles andere bleibt im Review.
 // Spec-PRs (factory/spec-<nr>) sind nie dabei.
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 type Gh = (args: string[], input?: string) => Promise<string>;
@@ -18,19 +18,28 @@ type Gh = (args: string[], input?: string) => Promise<string>;
 const file = (dataDir: string) => join(dataDir, "automerge.json");
 const jobKey = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
 
-/** Issues, die auf Auto stehen. Fehlt die Datei oder ist sie kaputt, gilt überall manuelles Review. */
-export function autoMergeJobs(dataDir: string): Set<string> {
+/**
+ * Auswahl je Job: "repo#7" = Auto, "!repo#7" = ausdrücklich Review. `defaults` sind Repos, deren Jobs ohne Auswahl auf Auto
+ * stehen (automation.mergeRepos), im Ergebnis als "*repo". Ist die Datei kaputt, gilt überall manuelles Review.
+ */
+export function autoMergeJobs(dataDir: string, defaults: string[] = []): Set<string> {
   try {
-    const list = JSON.parse(readFileSync(file(dataDir), "utf8"));
-    return new Set(Array.isArray(list) ? list.filter((k) => typeof k === "string") : []);
+    const list = existsSync(file(dataDir)) ? JSON.parse(readFileSync(file(dataDir), "utf8")) : [];
+    return new Set([...(Array.isArray(list) ? list.filter((k) => typeof k === "string") : []), ...defaults.map((r) => `*${r.toLowerCase()}`)]);
   } catch { return new Set(); }
 }
-export const isAutoMergeJob = (jobs: Set<string>, repo: string, n: number) => jobs.has(jobKey(repo, n));
+export const isAutoMergeJob = (jobs: Set<string>, repo: string, n: number) =>
+  jobs.has(jobKey(repo, n)) || (jobs.has(`*${repo.toLowerCase()}`) && !jobs.has(`!${jobKey(repo, n)}`));
 
-export function setAutoMergeJobs(dataDir: string, repo: string, numbers: number[], on: boolean) {
-  const jobs = autoMergeJobs(dataDir), before = jobs.size;
-  for (const n of numbers) if (on) jobs.add(jobKey(repo, n)); else jobs.delete(jobKey(repo, n));
-  if (jobs.size === before) return; // je Aufruf wird nur hinzugefügt oder nur entfernt
+/** on: true = Auto, false = Review, null = Auswahl vergessen (dann gilt wieder die Vorgabe des Repos) */
+export function setAutoMergeJobs(dataDir: string, repo: string, numbers: number[], on: boolean | null) {
+  const jobs = autoMergeJobs(dataDir), before = [...jobs].sort().join();
+  for (const n of numbers) {
+    const key = jobKey(repo, n);
+    jobs.delete(key); jobs.delete(`!${key}`);
+    if (on !== null) jobs.add(on ? key : `!${key}`);
+  }
+  if ([...jobs].sort().join() === before) return;
   const tmp = file(dataDir) + ".tmp";
   writeFileSync(tmp, JSON.stringify([...jobs].sort()) + "\n");
   renameSync(tmp, file(dataDir));
@@ -55,7 +64,7 @@ export function mergeDecision(pr: MergePr, files: string[], acceptedSha: string 
   if (pr.isDraft) return hold("Der Pull Request ist ein Entwurf.");
   if (pr.baseRefName !== defaultBranch) return hold(`Der Pull Request geht nicht gegen \`${defaultBranch}\`.`);
   if (!acceptedSha) return hold("Für diesen Pull Request ist keine bestandene Abnahme mit grünen Pflicht-Checks gespeichert.");
-  if (acceptedSha !== pr.headRefOid) return hold(`Abgenommen ist \`${acceptedSha.slice(0, 7)}\`, der Pull Request steht aber auf \`${pr.headRefOid.slice(0, 7)}\`.`);
+  if (acceptedSha !== pr.headRefOid) return hold(`Geprüft ist \`${acceptedSha.slice(0, 7)}\`, der Pull Request steht aber auf \`${pr.headRefOid.slice(0, 7)}\`.`);
   const human = files.find((f) => HUMAN_FILE_RE.test(f));
   if (human) return hold(`Der Pull Request ändert \`${human}\`. Das gibt nur der Mensch frei.`);
   if (pr.reviewDecision === "CHANGES_REQUESTED") return hold("Im Review sind Änderungen verlangt.");
@@ -96,8 +105,12 @@ export async function deployRisk(gh: Gh, repo: string): Promise<string | null> {
   return null;
 }
 
-/** Prüft den Pull Request und mergt ihn, wenn alles passt. `stillOn` wird direkt vor dem Merge gefragt (Not-Aus, Schalter, neue Kommentare). */
-export async function tryMerge(gh: Gh, repo: string, prNumber: number, acceptedSha: string | undefined, stillOn: () => Promise<boolean>):
+/**
+ * Prüft den Pull Request und mergt ihn, wenn alles passt. `stillOn` wird direkt vor dem Merge gefragt (Not-Aus, Schalter, neue Kommentare).
+ * `checkFiles` ersetzt die Regel, dass Spec-Dateien beim Menschen bleiben: Der Projektleiter gibt genau solche frei (lead.ts).
+ */
+export async function tryMerge(gh: Gh, repo: string, prNumber: number, acceptedSha: string | undefined, stillOn: () => Promise<boolean>,
+  checkFiles?: (files: string[]) => string | null):
   Promise<{ action: "merged" | "wait" | "hold"; reason: string; sha: string; url: string }> {
   const nr = String(prNumber);
   const pr: MergePr = JSON.parse(await gh(["pr", "view", nr, "-R", repo, "--json",
@@ -105,7 +118,9 @@ export async function tryMerge(gh: Gh, repo: string, prNumber: number, acceptedS
   const info = JSON.parse(await gh(["api", `repos/${repo}`]));
   const files = (await gh(["pr", "diff", nr, "-R", repo, "--name-only"])).split("\n").map((f) => f.trim()).filter(Boolean);
   const base = { sha: pr.headRefOid, url: pr.url };
-  const d = mergeDecision(pr, files, acceptedSha, info.default_branch);
+  const bad = checkFiles?.(files);
+  if (bad) return { ...base, action: "hold", reason: bad };
+  const d = mergeDecision(pr, checkFiles ? [] : files, acceptedSha, info.default_branch);
   if (d.action !== "merge") return { ...base, action: d.action, reason: d.reason };
   let risk: string | null;
   try { risk = await deployRisk(gh, repo); }

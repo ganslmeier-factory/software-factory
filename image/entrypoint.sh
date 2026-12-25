@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Startet einen Factory-Job: Repo holen, Branch auschecken, Claude Code mit Playbook laufen lassen.
-# Erwartet: REPO, ISSUE, BRANCH, MODEL, WORKFLOW, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
+# Erwartet: REPO, ISSUE, BRANCH, MODEL, WORKFLOW, GH_TOKEN (oder /run/gh/token), CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
 # und /work/prompt.md (vom Runner geschrieben).
 set -euo pipefail
 
@@ -17,11 +17,7 @@ if [ -d "/factory/workflows/$WORKFLOW/skills" ]; then
   cp -r "/factory/workflows/$WORKFLOW/skills/." "$HOME/.claude/skills/"
 fi
 
-gh auth setup-git >/dev/null
-GH_LOGIN=$(gh api user --jq .login)
-GH_ID=$(gh api user --jq .id)
-git config --global user.name "$GH_LOGIN (Software Factory)"
-git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
+factory-git-setup
 git config --global init.defaultBranch main
 
 cd /work

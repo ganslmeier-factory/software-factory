@@ -4,16 +4,18 @@
 // Er schreibt selbst nie Code. Das macht der Agent im Container.
 
 import {
-  appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
+  appendFileSync, closeSync, constants, existsSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync,
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 import {
-  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, mergeAllowed, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
+  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, listed, mergeAllowed, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
 } from "./automation.ts";
 import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
+import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
+import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { SPEC_TAG, fetchOpenIssues, waitsFor, type OpenIssue } from "./picks.ts";
 
 export type Config = {
@@ -52,6 +54,8 @@ export type Config = {
   console?: { port?: number; password: string; statusToken?: string; activityToken?: string; terminalPassword?: string; terminalMemory?: string };
   /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
   automation?: Partial<Automation>;
+  /** Als GitHub App arbeiten statt mit dem gh-Login des Servers (siehe ghapp.ts und docs/github-app.md) */
+  githubApp?: GithubApp;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -93,6 +97,11 @@ export const containerUid = () => CONTAINER_UID;
 let FACTORY_LOGIN = "";
 export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
 export const factoryLogin = () => FACTORY_LOGIN;
+/** Gesetzt, wenn die Factory als GitHub App arbeitet. FACTORY_LOGIN ist dann nur noch der Mensch, dem der Server gehört. */
+let APP: AppAuth | null = null;
+export const setApp = (app: AppAuth | null) => { APP = app; };
+export const appSlug = () => APP?.slug ?? "";
+const asApp = (repo: string) => !!APP?.covers(repo);
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
 export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean;
@@ -154,7 +163,18 @@ async function run(cmd: string[], opts: { input?: string; env?: Record<string, s
   if (code !== 0) throw new Error(`${cmd.slice(0, 3).join(" ")}: ${err.trim() || out.trim()}`);
   return out;
 }
-export const gh = (args: string[], input?: string) => run(["gh", ...args], { input });
+export const gh = async (args: string[], input?: string) => {
+  const repo = APP ? repoOfArgs(args) : null;
+  return run(["gh", ...args], { input, ...(repo && asApp(repo) ? { env: { GH_TOKEN: await APP!.token(repo, "runner") } } : {}) });
+};
+
+/** GitHub-Zugang für einen Container: als App ein eigener Token mit den Rechten der Station, sonst der gh-Login des Servers */
+async function githubAccess(cfg: Config, name: string, repo: string, role: TokenRole): Promise<{ args: string[]; env: Record<string, string> }> {
+  if (!asApp(repo)) return { args: ["-e", "GH_TOKEN"], env: { GH_TOKEN: (await gh(["auth", "token"])).trim() } };
+  const dir = await jobToken(APP!, cfg.dataDir, name, repo, role, CONTAINER_UID), author = await APP!.gitAuthor(repo);
+  return { args: ["-v", `${dir}:/run/gh:ro`, "-e", `FACTORY_GIT_NAME=${author.name}`, "-e", `FACTORY_GIT_EMAIL=${author.email}`,
+    ...(role === "accept" ? ["-e", "FACTORY_SHOTS_LATER=1"] : [])], env: {} };
+}
 export const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
 
 // ---------- Dateien aus Job-Ordnern ----------
@@ -162,7 +182,8 @@ export const docker = (args: string[], env?: Record<string, string>, timeoutMs?:
 // Der Runner läuft als root: Er liest und schreibt dort deshalb nur normale Dateien und folgt keinen Links.
 
 /** Liest eine normale Datei (keine Symlinks, keine Geräte oder Pipes). Bei großen Dateien das Ende. */
-export function readJobFile(path: string, maxBytes = 1_000_000): string | null {
+export const readJobFile = (path: string, maxBytes = 1_000_000): string | null => readJobBytes(path, maxBytes)?.toString("utf8") ?? null;
+export function readJobBytes(path: string, maxBytes: number): Buffer | null {
   let fd: number;
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return null; }
   try {
@@ -177,7 +198,7 @@ export function readJobFile(path: string, maxBytes = 1_000_000): string | null {
       if (n <= 0) break;
       off += n;
     }
-    return buf.subarray(0, off).toString("utf8");
+    return buf.subarray(0, off);
   } finally { closeSync(fd); }
 }
 
@@ -257,8 +278,12 @@ async function comment(repo: string, n: number, stage: string, text: string) {
 }
 
 const loginOf = (c: Comment) => c.author?.login ?? "";
-/** Kommentar der Factory selbst: Marker zählen nur, wenn sie vom Login der Factory stammen. */
-export const isFactoryComment = (c: Comment) => !!FACTORY_LOGIN && loginOf(c) === FACTORY_LOGIN && c.body.includes(MARK);
+const isAppLogin = (login: string) => !!APP?.slug && plainLogin(login) === APP.slug;
+/** Kommentar der Factory selbst: Marker zählen nur, wenn sie vom Login der Factory stammen. Mit App auch die von vor der Umstellung. */
+export const isFactoryComment = (c: Comment) => !!FACTORY_LOGIN && (loginOf(c) === FACTORY_LOGIN || isAppLogin(loginOf(c))) && c.body.includes(MARK);
+/** Darf dieser Kommentar etwas freigeben? Nie, wenn er unter dem Login entstand, das auch die Stationen benutzen. */
+export const mayApprove = (cfg: Config, repo: string, c: Comment) =>
+  !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)) && !isAppLogin(loginOf(c)) && (asApp(repo) || loginOf(c) !== FACTORY_LOGIN);
 /** Darf diese Person der Factory antworten oder Änderungen wünschen? */
 export const isTrusted = (cfg: Config, login: string) =>
   !!login && (login === FACTORY_LOGIN || (cfg.allowedUsers ?? []).some((u) => u.toLowerCase() === login.toLowerCase()));
@@ -319,6 +344,18 @@ export const branchFor = (n: number, phase?: Phase) => phase === "spec" ? `facto
 /** Soll die Factory zu diesem Issue erst die Spec schreiben? Nach dem Merge steht ein Kommentar mit Marker spec_ok im Issue. */
 export const needsSpec = (issue: Issue) => (issue.body ?? "").includes(SPEC_TAG)
   && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}spec_ok`));
+
+/** Hat zuletzt die App selbst dieses Label gesetzt? Ohne App lässt sich das nicht unterscheiden. */
+async function labeledByApp(repo: string, n: number, label: string): Promise<boolean> {
+  if (!asApp(repo)) return false;
+  const actors: string[] = [];
+  for (let page = 1; ; page++) {
+    const events: any[] = JSON.parse(await gh(["api", `repos/${repo}/issues/${n}/events?per_page=100&page=${page}`]));
+    actors.push(...events.filter((e) => e.event === "labeled" && e.label?.name === label).map((e) => String(e.actor?.login ?? "")));
+    if (events.length < 100) break;
+  }
+  return !actors.length || isAppLogin(actors.at(-1)!);
+}
 
 async function findPr(repo: string, n: number, state: "open" | "merged" | "all", phase?: Phase) {
   const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", branchFor(n, phase), "--state", state, "--json", "number,url,state"]));
@@ -433,7 +470,8 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     return `### ${who} · ${c.createdAt}\n${c.body.replace(/<!-- software-factory:[\w:]+ -->\n?/g, "")}`;
   }).join("\n\n");
   const designSeparate = cfg.designPhase !== false;
-  const gate = cfg.designGate ?? "spec";
+  // Mit Automatik fürs Design entfällt "immer anhalten". Verlangt die Spec selbst eine Freigabe, bleibt es beim Halt.
+  const gate = auto && cfg.designGate === "always" ? "spec" : cfg.designGate ?? "spec";
   const plan = phase === "check"
     ? ` Das Repo hat einen Abarbeitungsplan in \`${PLAN_FILE}\`. Nenne im Prüfbericht den Plan-Schritt, zu dem das Issue gehört (z. B. „Plan-Schritt: L6“). Passt keiner, schlage einen neuen Schritt vor. \`${PLAN_FILE}\` änderst du in der Prüfung nicht.`
     : phase === "build"
@@ -530,13 +568,31 @@ function hashPath(hash: Hash, root: string, rel: string) {
   hash.update(`${rel}:${st.mode & 0o111}\n`).update(readFileSync(abs));
 }
 
+const stationFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, repo, n).replace(/\.json$/, ".station");
+
+/**
+ * Arbeitsordner für einen Lauf. Jede Station beginnt leer und holt das Repo frisch von GitHub, damit keine der nächsten etwas
+ * unterschieben kann (auch nicht im .git-Ordner, etwa als Hook). Nur wer an der eigenen Arbeit weitermacht, nach einer Antwort
+ * oder einem Fehler, behält den Ordner samt nicht gepushter Änderungen. Die Abnahme beginnt immer leer.
+ */
+export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, mode: string, uid = CONTAINER_UID): string {
+  const dir = jobDir(cfg, repo, n), file = stationFile(cfg, repo, n);
+  let last = "";
+  try { last = readFileSync(file, "utf8"); } catch {}
+  const resume = last === phase && (mode === "retry" || mode === "answer") && phase !== "accept";
+  if (!resume) rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir, { recursive: true });
+  chownSync(dir, uid, uid);
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, phase);
+  return dir;
+}
+
 /** opts.auto = Lauf zählt fürs Nachtbudget; opts.noQuestions = Rolle arbeitet ohne Rückfrage */
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
   opts: { auto?: boolean; noQuestions?: boolean } = {}) {
   const name = containerName(repo, issue.number);
-  const dir = jobDir(cfg, repo, issue.number);
-  mkdirSync(dir, { recursive: true });
-  chownSync(dir, CONTAINER_UID, CONTAINER_UID);
+  const dir = stationDir(cfg, repo, issue.number, phase, mode);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
 
@@ -553,7 +609,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await setStage(repo, issue, status);
   await syncBoard(cfg, issue.url, status);
 
-  const ghToken = (await gh(["auth", "token"])).trim();
+  const access = await githubAccess(cfg, name, repo, phase);
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
@@ -563,11 +619,11 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    ...access.args, "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo, branchFor(issue.number, phase)),
-  ], { GH_TOKEN: ghToken });
+  ], access.env);
   log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
 }
 
@@ -628,6 +684,26 @@ async function readSpecPr(repo: string, issue: number, url: string) {
 }
 
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
+/** Als App darf die Abnahme nichts ins Repo schreiben, deshalb lädt der Runner ihre Screenshots hoch (Branch factory-assets). */
+export async function uploadShots(repo: string, issue: number, dir: string) {
+  const isDir = (p: string) => { try { return lstatSync(p).isDirectory(); } catch { return false; } }; // Links aus dem Container nicht folgen
+  const from = join(dir, "screenshots", "upload");
+  if (!isDir(join(dir, "screenshots")) || !isDir(from)) return;
+  const files = readdirSync(from).filter((f) => /^\d+-[a-z0-9-]+\.png$/.test(f)).slice(0, 30);
+  if (!files.length) return;
+  if (!(await gh(["api", `repos/${repo}/branches/factory-assets`]).catch(() => ""))) {
+    const base = JSON.parse(await gh(["api", `repos/${repo}`])).default_branch;
+    const sha = (await gh(["api", `repos/${repo}/git/ref/heads/${base}`, "--jq", ".object.sha"])).trim();
+    await gh(["api", `repos/${repo}/git/refs`, "-f", "ref=refs/heads/factory-assets", "-f", `sha=${sha}`]);
+  }
+  for (const f of files) {
+    const max = 5_000_000, png = readJobBytes(join(from, f), max + 1);
+    if (!png || png.length > max || png.subarray(1, 4).toString("latin1") !== "PNG") continue;
+    await gh(["api", "-X", "PUT", `repos/${repo}/contents/screenshots/issue-${issue}/${f}`, "--input", "-"],
+      JSON.stringify({ message: `Screenshot für #${issue} (Abnahme)`, branch: "factory-assets", content: png.toString("base64") }));
+  }
+}
+
 async function finish(cfg: Config, c: Container, reason?: string) {
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
@@ -645,6 +721,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
+  if (c.phase === "accept" && asApp(c.repo)) await uploadShots(c.repo, c.issue, dir).catch((e) => log("shots:error", { repo: c.repo, issue: c.issue, error: String(e).slice(0, 200) }));
   const prev = getState(cfg, c.repo, c.issue);
   let designSha = prev.designSha;
   if (!problem && c.phase === "spec" && status.status === "spec_review") {
@@ -815,7 +892,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     rmSync(src, { recursive: true, force: true });
     mkdirSync(src, { recursive: true });
     chownSync(src, CONTAINER_UID, CONTAINER_UID);
-    const ghToken = (await gh(["auth", "token"])).trim();
+    const ghToken = asApp(repo) ? await APP!.token(repo, "preview") : (await gh(["auth", "token"])).trim();
     await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
       `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
@@ -884,13 +961,13 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
-  const ghToken = (await gh(["auth", "token"])).trim();
+  const access = await githubAccess(cfg, "sf-improve", cfg.factoryRepo, "improve");
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${modelFor(cfg, "improve")}`, "-e", "GH_TOKEN", "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${modelFor(cfg, "improve")}`, ...access.args, "-e", authVar,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
-    "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
+    "--entrypoint", "/factory/improve.sh", cfg.image], access.env);
   log("improve:started", { repo: cfg.factoryRepo });
 }
 
@@ -928,7 +1005,7 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
     const a = automationOf(existsSync(CONFIG_PATH) ? loadConfig() : cfg);
     const now: Issue = { ...issue, ...JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "labels,comments"])) };
     return stageOf(now) === "review" && !humanCommentsSinceFactory(cfg, now).length
-      && mergeAllowed(a, now, nightWindow(new Date(), a.window).inside, isAutoMergeJob(autoMergeJobs(cfg.dataDir), repo, issue.number));
+      && mergeAllowed(a, now, nightWindow(new Date(), a.window).inside, isAutoMergeJob(autoMergeJobs(cfg.dataDir, a.mergeRepos), repo, issue.number));
   };
   const r = await tryMerge(gh, repo, pr.number, s.acceptedSha, stillOn);
   if (r.action === "wait") return { merged: false, note: r.reason };
@@ -978,28 +1055,53 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (legacy) await setStage(repo, issue, legacy);
   }
 
+  // Aufsicht für den Projektleiter. Schlägt sie fehl, bleibt der Zustand erledigter Issues bis zum nächsten Durchlauf liegen
+  const lead = listed(night.a.leadRepos, repo);
+  let watched = true;
+  if (lead) {
+    try {
+      for (const m of await watchMerges(gh, cfg.dataDir, repo, (n) => getState(cfg, repo, n).acceptedSha)) {
+        log("lead:merge-without-acceptance", { repo, ...m });
+        await gh(["pr", "comment", String(m.pr), "-R", repo, "--body-file", "-"], `${MARK}lead -->\n### ⚠️ Ohne bestandene Abnahme gemergt\n\nFür den gemergten Stand ist keine bestandene Abnahme gespeichert. Gemergt hat \`${m.by}\`.`)
+          .catch((e) => log("lead:comment-error", { repo, pr: m.pr, error: String(e).slice(0, 200) }));
+      }
+    } catch (e) { watched = false; log("lead:watch-error", { repo, error: String(e).slice(0, 300) }); }
+  }
+
   // Review abgeschlossen: PR gemergt → Fertig
   const closed: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "factory:review", "--state", "closed",
     "--json", "number,title,body,url,labels,comments", "--limit", "20"]));
-  for (const issue of [...closed, ...issues.filter((i) => stageOf(i) === "review")]) {
+  for (const issue of watched ? [...closed, ...issues.filter((i) => stageOf(i) === "review")] : []) {
     if (await findPr(repo, issue.number, "merged")) {
       await setStage(repo, issue, "done");
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
-      setAutoMergeJobs(cfg.dataDir, repo, [issue.number], false);
+      rmSync(stationFile(cfg, repo, issue.number), { force: true });
+      setAutoMergeJobs(cfg.dataDir, repo, [issue.number], null);
       log("job:done", { repo, issue: issue.number });
     }
   }
 
-  const mergeJobs = autoMergeJobs(cfg.dataDir), mergeNotes = new Map<number, string>();
+  const mergeJobs = autoMergeJobs(cfg.dataDir, night.a.mergeRepos), mergeNotes = new Map<number, string>();
   let mergedOne = false;
+  // Freigaben des Projektleiters zuerst: Eine gerade gemergte Spec geht im selben Durchlauf weiter
+  if (leadActive(night.a, repo)) {
+    try {
+      mergedOne = await mergeApproved(repo, {
+        gh, mark: MARK, log, isFactory: isFactoryComment,
+        mayApprove: (c) => mayApprove(cfg, repo, c as Comment),
+        checkSpec: (files, body, n) => checkSpecFiles(files, body, n).problem ?? null,
+        stillOn: async () => leadActive(automationOf(existsSync(CONFIG_PATH) ? loadConfig() : cfg), repo),
+      });
+    } catch (e) { log("lead:error", { repo, error: String(e).slice(0, 300) }); }
+  }
   for (const issue of issues) {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     const flags = labelState(issue);
-    // Die Spec gibt immer der Mensch frei, auch bei voller Automatik
+    // Die Spec gibt immer der Mensch oder sein Projektleiter frei, auch bei voller Automatik
     const auto = (role: Phase) => role !== "spec" && autoFor(night.a, role as AutoRole, issue, night.inside);
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
@@ -1055,8 +1157,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "approved") phase = cfg.designPhase !== false ? "design" : "build";
     else if (current === "designing") { phase = "design"; mode = "retry"; lost = true; }       // Architektur-Job verloren
     else if (current === "design_review") {
-      if (flags.designOk || auto("design")) {
-        if (!flags.designOk) log("auto:design-ok", { repo, issue: issue.number });
+      // Auch bei voller Automatik: Hier landet nur, was laut Spec oder Einstellung eine Freigabe braucht
+      // und das Label zählt nur vom Menschen oder seinem Projektleiter, nicht von einer Station
+      if (flags.designOk && !(await labeledByApp(repo, issue.number, DESIGN_OK_LABEL))) {
         await gh(["issue", "edit", String(issue.number), "-R", repo, "--remove-label", DESIGN_OK_LABEL]).catch(() => {});
         await setStage(repo, issue, "designed");
         phase = "build";
@@ -1126,6 +1229,15 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   }
 
   consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), mergeNote: mergeNotes.get(i.number) })));
+  if (lead) {
+    const a = night.a;
+    await syncStatus(gh, repo, {
+      automatic: leadActive(a, repo), paused: a.paused, mode: a.mode, window: a.window, insideWindow: night.inside,
+      mergeAuto: a.merge === "auto", mergeDefault: listed(a.mergeRepos, repo),
+      runs: night.usage.runs + night.running, maxRuns: a.maxRunsPerNight, costUsd: night.usage.costUsd, maxCostUsd: a.maxCostPerNight, blocked: night.blocked,
+      waiting: [...mergeNotes].map(([n, reason]) => ({ issue: n, reason })), alerts: mergeAlerts(cfg.dataDir, repo),
+    }, (login) => login === FACTORY_LOGIN || isAppLogin(login)).catch((e) => log("lead:status-error", { repo, error: String(e).slice(0, 300) }));
+  }
   if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
     try {
       consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",
@@ -1167,6 +1279,11 @@ async function tick(cfg: Config) {
   }
   containers = (await listContainers()).filter((c) => c.running);
   const improving = await improveRunning(cfg);
+  if (APP) {
+    await APP.refresh().catch((e) => log("github-app:refresh-error", { error: String(e).slice(0, 300) }));
+    await renewTokens(APP, cfg.dataDir, [...containers.map((c) => c.name), ...(improving ? ["sf-improve"] : [])],
+      (name, e) => log("github-app:token-error", { container: name, error: String(e).slice(0, 300) }));
+  }
   const slots = { free: a.paused ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0) };
   const win = nightWindow(new Date(), a.window);
   const night: Night = {
@@ -1191,6 +1308,15 @@ async function tick(cfg: Config) {
   if (!a.paused) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
 }
 
+/** Fehler beenden den Start: Still mit dem persönlichen Login weiterzuarbeiten, würde die begrenzten Rechte aufheben. */
+async function connectApp(cfg: Config) {
+  if (!cfg.githubApp) return;
+  const app = new AppAuth(cfg.githubApp);
+  await app.refresh();
+  APP = app;
+  log("github-app:ready", { app: app.slug, repos: cfg.repos.filter((r) => app.covers(r)), serverLogin: cfg.repos.filter((r) => !app.covers(r)) });
+}
+
 async function main() {
   const once = process.argv.includes("--once");
   let cfg = loadConfig();
@@ -1203,6 +1329,7 @@ async function main() {
   }
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
   FACTORY_LOGIN = (await gh(["api", "user", "--jq", ".login"])).trim();
+  await connectApp(cfg);
   await initBoard(cfg);
   if (cfg.console?.password) {
     const { startConsole } = await import("./console.ts");

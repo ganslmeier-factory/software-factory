@@ -132,10 +132,11 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Antworten und Änderungswünsche nimmt die Factory nur von dir an (plus `allowedUsers`). Fremde Kommentare sieht der Agent nicht.
 - Ein Bau zählt nur, wenn `factory-verify` auf genau dem gepushten Commit grün ist und die Spec unverändert bleibt. Besteht die Abnahme nach zwei Runden nicht, landet der PR mit „Abnahme nicht bestanden“ bei dir, nie als bestanden.
 - Vorschauen laufen ohne Zugangsdaten, mit Passwort und mit Domain über HTTPS.
-- Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
+- Jede Station beginnt mit einem leeren Arbeitsordner und holt das Repo frisch von GitHub. Nur wer nach einer Antwort oder einem Fehler an der eigenen Arbeit weitermacht, behält ihn; die Abnahme nie.
+- Die Agents arbeiten mit deinem GitHub-Login. Als GitHub App bekommt die Factory einen eigenen Namen und jede Station nur ihre Rechte: [docs/github-app.md](docs/github-app.md).
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/automerge.test.ts runner/picks.test.ts runner/activity.test.ts runner/terminal.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
+Tests für Runner und Konsole: `node --test runner/*.test.ts scripts/*.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -172,7 +173,7 @@ Die Konsole bietet Opus 5.6 (`claude-opus-5-6`), Fable 5.2 (`claude-fable-5-2`),
 
 **Nachtliste per Checkbox.** Jeder offene Plan-Schritt hat in der Konsole eine Checkbox. Der Haken setzt an den offenen Issues des Schritts die Labels `factory` und `auto`, ohne Haken werden beide entfernt; der Stand (`factory:<status>`) bleibt, ein neuer Haken macht dort weiter. Als Issues eines Schritts zählen die `#`-Verweise in `PLAN.md` und offene Issues, die seine Kennung am Titelanfang oder in einer Zeile `Spec:` bzw. `Plan-Schritt:` nennen. Hat ein Schritt mehrere, startet das nächste erst, wenn das vorige gemergt ist. Läuft ein Issue gerade oder wartet sein PR auf dich, ist die Checkbox gesperrt.
 
-Hat ein Schritt noch kein Issue, legt der Haken eines an. Die Factory schreibt dann sofort (auch außerhalb des Nachtfensters, ohne Nachtbudget) die `requirements.md` und öffnet einen PR von `factory/spec-<nr>`: Status *Spec-Freigabe*. Mit dem Merge gibst du die Spec frei, danach läuft das Issue wie jedes andere auf der Nachtliste. Ein Kommentar im Issue schickt die Spec zur Überarbeitung zurück. Diese Freigabe bleibt auch bei voller Automatik beim Menschen. Modell: `models.spec`, sonst `model`.
+Hat ein Schritt noch kein Issue, legt der Haken eines an. Die Factory schreibt dann sofort (auch außerhalb des Nachtfensters, ohne Nachtbudget) die `requirements.md` und öffnet einen PR von `factory/spec-<nr>`: Status *Spec-Freigabe*. Mit dem Merge gibst du die Spec frei, danach läuft das Issue wie jedes andere auf der Nachtliste. Ein Kommentar im Issue schickt die Spec zur Überarbeitung zurück. Diese Freigabe bleibt auch bei voller Automatik bei dir oder deinem Projektleiter (siehe unten). Modell: `models.spec`, sonst `model`.
 
 **Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Übersicht (laufende Jobs, Warteschlange, offene Entscheidungen, Wochenzahlen), Modell pro Rolle, Design-Freigabe, Parallelität und Zeitlimits, Status der Zugänge. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
 
@@ -239,7 +240,7 @@ So ist es abgeschottet: eigener Container ohne Root, ohne Docker-Socket, ohne `c
 
 Nach einem `factory-rollout` greift ein neues Terminal-Image, sobald keine Sitzung mehr offen ist oder du *Neu starten* drückst. Gespräche und Dateien liegen unter `/var/lib/software-factory/terminal/work` und bleiben. Speicher: `console.terminalMemory` (Standard `2g`), zusätzlich zu den Läufen.
 
-**Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design gibt sich selbst frei (wie `design-ok`), und nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Specs gibt der Mensch frei, die Factory deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
+**Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design läuft ohne Halt weiter, außer die Spec verlangt `Design-Freigabe: ja`: Dann wartet es auch bei voller Automatik auf `design-ok`. Nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Specs gibst du oder dein Projektleiter frei, die Factory deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
 
 ```json
 "automation": { "mode": "individual", "roles": { "check": "auto", "design": "approve" }, "merge": "approve", "scope": "label",
@@ -257,6 +258,10 @@ Nach einem `factory-rollout` greift ein neues Terminal-Image, sobald keine Sitzu
 Dazu muss die Abnahme bestanden und `factory-verify` in der Abnahme auf genau diesem Commit grün sein, GitHub-Checks (falls vorhanden) grün, kein Konflikt, keine verlangten Änderungen im Review und kein unbeantworteter Kommentar im Issue. Ändert der PR `requirements.md`, `.kiro/steering/` oder `.github/workflows/`, oder könnte ein Merge ein Deployment auslösen (Deployments auf GitHub oder ein passender Workflow), bleibt er bei dir. Den Grund schreibt die Factory an den PR. Ein Urteil „Bitte genau prüfen“ im PR-Text hält Automerge nicht auf. Zeitfenster und Not-Aus gelten auch für den Merge, und das nächste Teil-Issue startet nur, solange Läufe- und Kostenbremse es zulassen. Grenze: Die Checks liefen auf dem Branch, nicht auf dem Ergebnis des Merges. Zwei parallel gebaute PRs, die sich inhaltlich widersprechen, ohne dass Git einen Konflikt sieht, fallen erst danach auf.
 
 Die Auswahl je Job liegt auf dem Server (`automerge.json` im Datenordner), nicht als Label auf GitHub. So kann sie kein Agent setzen. Aus dem Claude-Terminal lässt sich Automerge nicht einschalten.
+
+Unter *Betrieb* lässt sich je Projekt einstellen, dass neue Nachtjobs von selbst auf *Auto* stehen (`automation.mergeRepos`). Ein Job, den du auf *Review* stellst, bleibt bei dir.
+
+**Projektleiter.** Für ein Vorhaben kann ein eigenes Claude-Projekt die Nachtliste füllen, Specs verfeinern und freigeben und Rückfragen klären, solange die Factory auf *Automatik* steht. Er mergt nie selbst: Er setzt am Pull Request `spec-ok` und nennt im Kommentar den gelesenen Commit, die Factory prüft und mergt. Das gilt nur für Specs und für Pull Requests, die allein `PLAN.md` ändern. In Repos mit Projektleiter pflegt die Factory ein Issue *Factory-Status* und meldet Merges ohne bestandene Abnahme. Rolle, Befugnisse und Einrichtung: [docs/projektleiter.md](docs/projektleiter.md).
 
 Das Label `auto` legt `./scripts/add-repo.sh <repo>` an (nach dem Update einmal erneut ausführen).
 

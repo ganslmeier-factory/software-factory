@@ -1,0 +1,4 @@
+#!/bin/sh
+# Vor dem echten gh: Arbeitet die Factory als GitHub App, liegt der Token in einer Datei, die der Runner laufend erneuert.
+if [ -r /run/gh/token ]; then GH_TOKEN="$(cat /run/gh/token)"; export GH_TOKEN; fi
+exec /usr/bin/gh "$@"
