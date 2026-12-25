@@ -411,6 +411,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
       : "";
   const start = phase === "spec"
     ? `Phase **Spec**: Schreibe nur requirements.md für den Plan-Schritt aus dem Issue, setze nichts um. ` +
+      `Der Mensch hat diesen Entwurf angefordert und gibt ihn mit dem Merge frei; das gilt auch, wenn CLAUDE.md im Repo requirements.md dem Menschen vorbehält. ` +
       `Trage in \`${PLAN_FILE}\` beim Schritt \`#${issue.number}\` am Zeilenende ein, sonst änderst du dort nichts. ` +
       `Öffne einen Pull Request von \`${branchFor(issue.number, phase)}\` (ohne „Closes“) und ende mit spec_review oder question.`
     : phase === "check"

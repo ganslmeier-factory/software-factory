@@ -151,6 +151,7 @@ test("Spec: eigener Branch, eigener Prompt, bis zur Freigabe nötig", () => {
   assert.equal(branchFor(92, "build"), "factory/92");
   const p = buildPrompt({ workflow: "kiro" } as any, "o/r", i, "spec", "new");
   assert.ok(p.includes("Branch: factory/spec-92") && p.includes("Phase: Spec") && p.includes("spec_review"));
+  assert.match(p, /auch, wenn CLAUDE\.md/, "Praxis-PBX behält requirements.md dem Menschen vor");
   // Keine neuen Board-Spalten, sonst verlieren vorhandene Karten ihre Zuordnung
   const names = Object.values(STATUS).filter((s) => !s.column).map((s) => s.name);
   for (const s of Object.values(STATUS)) if (s.column) assert.ok(names.includes(s.column));
