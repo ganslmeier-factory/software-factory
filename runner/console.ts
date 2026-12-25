@@ -707,13 +707,14 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
     <div class="tile"><div class="l">Abnahme bestanden</div><div class="v" id="k-acc">–</div><div class="s" id="k-dur"></div></div>
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
-  <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><p class="msg" id="m-night" role="status" style="margin:0 0 8px"></p><div id="night-banner"></div><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Merge</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
-  <p class="hint" id="night-sum"></p>
-  <p class="hint" id="night-merge"></p>
-  <p class="hint">Auswählen kannst du unten im Abarbeitungsplan: Haken setzen oder entfernen. Auf der Liste steht jedes Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>.</p></div>
+  <div id="night-banner"></div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><p class="msg" id="m-plan" role="status" style="margin:0 0 8px"></p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Haken = die Factory arbeitet den Schritt nachts ab. Hat er noch kein Issue, schreibt sie zuerst die Spec als Pull Request, und du gibst sie mit dem Merge frei. Mehrere Issues eines Schritts laufen nacheinander, jeweils nach dem Merge des vorigen. <b>Review</b> = du mergst selbst, <b>Auto</b> = die Factory mergt nach bestandener Abnahme, sofern im Reiter Betrieb auch der Merge auf Automatik steht. Grau = gerade nichts auszuwählen: läuft schon, wartet auf dein Review, ist blockiert, oder alle Issues sind geschlossen.</p>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert · ☾ Automatik = für die automatische Umsetzung freigegeben (Issue mit Label <span class="mono">auto</span>). Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
+  <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><p class="msg" id="m-night" role="status" style="margin:0 0 8px"></p><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Merge</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
+  <p class="hint" id="night-sum"></p>
+  <p class="hint" id="night-merge"></p>
+  <p class="hint">Auswählen kannst du oben im Abarbeitungsplan: Haken setzen oder entfernen. Auf der Liste steht jedes Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
   <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
