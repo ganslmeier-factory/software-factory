@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Meldet den Stand eines Factory-Jobs an GitHub (Status-Label + bei Bedarf Kommentar).
 #
+# Phase "Spec":     factory-report spec_review "<Zusammenfassung>" --pr <url>   (requirements.md als PR, der Merge durch den Menschen gibt frei)
+#                   factory-report question  "..." --question "..."
 # Phase "Prüfung":  factory-report checking  "<was du prüfst>"
 #                   factory-report approved  "<Ergebnis der Prüfung>"
 #                   factory-report question  "<was du herausgefunden hast>" --question "<Frage mit Optionen>"
@@ -31,24 +33,28 @@ done
 
 STEP=""; UNRESOLVED=false
 case "$STAGE" in
-  checking|approved|question|rejected|failed|designed|design_review) STATUS="$STAGE" ;;
+  checking|approved|question|rejected|failed|designed|design_review|spec_review) STATUS="$STAGE" ;;
   built) STATUS="accepting" ;;
   accepted|review) STATUS="review" ;;
   unresolved) STATUS="review"; UNRESOLVED=true ;;
   rework) STATUS="working" ;;
   architecture|implementing|verifying) STATUS="working"; STEP="$STAGE" ;;
-  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: checking approved question rejected architecture designed design_review implementing verifying built accepted rework unresolved failed" >&2; exit 2 ;;
+  *) echo "Unbekannter Stand '$STAGE'. Erlaubt: spec_review checking approved question rejected architecture designed design_review implementing verifying built accepted rework unresolved failed" >&2; exit 2 ;;
 esac
 # Im Architektur-Lauf heißt jeder Zwischenschritt "Architektur"
 if [ "${PHASE:-build}" = "design" ] && [ "$STATUS" = "working" ]; then STATUS="designing"; STEP=""; fi
 case "$STAGE" in designed|design_review) [ "${PHASE:-build}" = "design" ] || { echo "$STAGE nur in der Phase Design" >&2; exit 2; } ;; esac
+case "$STAGE" in spec_review) [ "${PHASE:-build}" = "spec" ] || { echo "$STAGE nur in der Phase Spec" >&2; exit 2; } ;; esac
+if [ "${PHASE:-build}" = "spec" ]; then
+  case "$STAGE" in spec_review|question|failed) ;; *) echo "In der Phase Spec nur spec_review, question oder failed" >&2; exit 2 ;; esac
+fi
 # In der Abnahme sind Zwischenschritte kein Statuswechsel: der Status bleibt "Abnahme"
 if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STATUS" = "working" ] && [ "$STAGE" != "rework" ]; }; }; then
   STATUS="accepting"; STEP=""
 fi
 [ -n "$SUMMARY" ] || { echo "Zusammenfassung fehlt" >&2; exit 2; }
 case "$STAGE" in question|rejected) [ -n "$QUESTION" ] || { echo "$STAGE braucht --question" >&2; exit 2; } ;; esac
-case "$STAGE" in built|accepted|review|unresolved) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <url>" >&2; exit 2; } ;; esac
+case "$STAGE" in built|accepted|review|unresolved|spec_review) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <url>" >&2; exit 2; } ;; esac
 { [ "$STAGE" = "rework" ] || [ "$STAGE" = "unresolved" ]; } && { [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] || { echo "rework braucht --body-file mit den Befunden" >&2; exit 2; }; }
 
 : "${REPO:?}" "${ISSUE:?}"
@@ -65,6 +71,9 @@ MARK="<!-- software-factory:$STATUS:$PHASE -->"
 comment() { gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null; }
 
 case "$STAGE" in
+  spec_review)
+    { echo "$MARK"; echo "### 📝 Spec zur Freigabe: $PR_URL"; echo; echo "$SUMMARY"; echo;
+      echo "_Passt sie: Pull Request mergen, damit ist sie freigegeben. Sonst Anmerkungen hier ins Issue schreiben, dann überarbeitet die Factory die Spec._"; } | comment ;;
   approved)
     { echo "$MARK"; echo "### ✅ Geprüft und freigegeben"; echo; echo "$SUMMARY"; echo;
       echo "_Die Factory entwickelt das Feature, sobald ein Platz frei ist._"; } | comment ;;
