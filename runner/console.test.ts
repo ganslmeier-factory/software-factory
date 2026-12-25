@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
-import { MODEL_CHOICES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
+import { MODEL_ALIASES, MODEL_CHOICES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -24,9 +24,10 @@ test("Konsole: erlaubte Felder werden übernommen, Rest bleibt", () => {
   assert.equal(base.model, "opus"); // Original unverändert
 });
 
-test("Konsole: jede Modellauswahl lässt sich speichern, feste Versionen sind dabei", () => {
-  for (const m of ["opus", "sonnet", "haiku", "claude-opus-5-6", "claude-sonnet-5-6"]) assert.ok(MODEL_CHOICES.includes(m), m);
-  for (const m of MODEL_CHOICES) {
+test("Konsole: jede Modellauswahl lässt sich speichern, Kurznamen bleiben gültig", () => {
+  assert.deepEqual(MODEL_CHOICES.map((m) => m.label), ["Opus 5.6", "Fable 5.2", "Sonnet 5.6", "Haiku 5.5"]);
+  assert.deepEqual(MODEL_ALIASES.map((m) => m.value), ["opus", "sonnet", "haiku"]);
+  for (const { value: m } of [...MODEL_CHOICES, ...MODEL_ALIASES]) {
     const { config, errors } = applyConfigUpdate(base, { model: m, models: { design: m } });
     assert.deepEqual(errors, []);
     assert.equal(config.model, m);
