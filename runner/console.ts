@@ -26,7 +26,18 @@ export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
   { key: "accept", name: "Abnahme", what: "Prüft unabhängig jedes Kriterium" },
   { key: "improve", name: "Verbesserung", what: "Schlägt Verbesserungen an der Factory vor" },
 ];
-export const MODEL_CHOICES = ["opus", "claude-opus-5-6", "sonnet", "claude-sonnet-5-6", "haiku"];
+export const MODEL_CHOICES: { value: string; label: string }[] = [
+  { value: "claude-opus-5-6", label: "Opus 5.6" },
+  { value: "claude-fable-5-2", label: "Fable 5.2" },
+  { value: "claude-sonnet-5-6", label: "Sonnet 5.6" },
+  { value: "claude-haiku-5-5", label: "Haiku 5.5" },
+];
+// Kurznamen ohne feste Version: weiter gültig, in der Auswahl nur sichtbar, solange sie eingestellt sind
+export const MODEL_ALIASES: { value: string; label: string }[] = [
+  { value: "opus", label: "Opus (neueste)" },
+  { value: "sonnet", label: "Sonnet (neueste)" },
+  { value: "haiku", label: "Haiku (neueste)" },
+];
 
 // ---------- Einstellungen prüfen und schreiben ----------
 
@@ -476,7 +487,7 @@ function handle(path: string) {
     if (req.method === "GET" && url.pathname === "/api/state") return json(await state(cfg));
     if (req.method === "GET" && url.pathname === "/api/config") {
       const raw = JSON.parse(readFileSync(path, "utf8"));
-      return json({ config: publicConfig(raw), roles: ROLES, choices: MODEL_CHOICES, effective: Object.fromEntries(ROLES.map((r) => [r.key, modelFor(cfg, r.key)])) });
+      return json({ config: publicConfig(raw), roles: ROLES, choices: MODEL_CHOICES, aliases: MODEL_ALIASES, effective: Object.fromEntries(ROLES.map((r) => [r.key, modelFor(cfg, r.key)])) });
     }
     if (req.method === "POST" && url.pathname === "/api/config") {
       // Schutz vor Formularen fremder Seiten: nur eigene Aufrufe setzen diesen Kopf
@@ -801,17 +812,18 @@ function renderNight(s){const a=s.automation;if(!a)return;
     +'<td><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a></td>'
     +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(!i.running&&!i.human&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
     :'<tr><td class="empty" colspan="4">Nichts auf der Nachtliste.</td></tr>';}
-let CFG=null,CHOICES=[];
+let CFG=null,CHOICES=[],ALIASES=[];
+function modelName(v){return (CHOICES.concat(ALIASES).find((m)=>m.value===v)||{label:v}).label;}
 function modelSelect(id,value,allowDefault){
-  const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(CHOICES.map((m)=>'<option'+(m===value?" selected":"")+'>'+m+'</option>'));
-  const custom=value&&!CHOICES.includes(value);
+  const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(CHOICES.concat(ALIASES.filter((m)=>m.value===value)).map((m)=>'<option value="'+esc(m.value)+'"'+(m.value===value?" selected":"")+'>'+esc(m.label)+'</option>'));
+  const custom=value&&!CHOICES.concat(ALIASES).some((m)=>m.value===value);
   opts.push('<option value="__custom"'+(custom?" selected":"")+'>Eigener Wert …</option>');
   return '<select id="'+id+'" data-custom="'+esc(custom?value:"")+'">'+opts.join("")+'</select>';
 }
 function readModel(sel){if(sel.value!=="__custom")return sel.value;const v=prompt("Modellname",sel.dataset.custom||"");return v===null?null:v.trim();}
 async function loadConfig(){
-  const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;
-  $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono">→ '+esc(d.effective[r.key])+'</span></td></tr>').join("");
+  const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;ALIASES=d.aliases;
+  $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono" title="'+esc(d.effective[r.key])+'">→ '+esc(modelName(d.effective[r.key]))+'</span></td></tr>').join("");
   $("#f-model").outerHTML=modelSelect("f-model",CFG.model||"opus",false);
   $("#f-gate").value=CFG.designGate||"spec";$("#f-dphase").value=String(CFG.designPhase!==false);
   const A=Object.assign({mode:"individual",roles:{},scope:"label",window:{from:"22:00",to:"06:00"},maxRunsPerNight:10,maxCostPerNight:25},CFG.automation||{});
