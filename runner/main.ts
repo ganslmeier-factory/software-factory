@@ -189,9 +189,32 @@ export const readJobJson = (path: string, maxBytes = 200_000): any => {
   try { return JSON.parse(readJobFile(path, maxBytes) ?? ""); } catch { return null; }
 };
 
+// ---------- Test-Zugänge pro Repo ----------
+
+/** Eine Datei je Repo mit Zugängen zu Testsystemen: /etc/software-factory/repo-env/<besitzer>__<repo>.env (klein geschrieben) */
+const REPO_ENV_DIR = join(dirname(CONFIG_PATH), "repo-env");
+export const repoEnvFile = (repo: string, dir = REPO_ENV_DIR) => join(dir, `${repo.toLowerCase().replace("/", "__")}.env`);
+
+/** Nur Läufe, die entwickeln oder testen, bekommen die Zugänge. Spec und Prüfung brauchen sie nicht. */
+export function repoEnvArgs(repo: string, phase: Phase, dir = REPO_ENV_DIR): string[] {
+  const file = repoEnvFile(repo, dir);
+  return ["design", "build", "accept"].includes(phase) && existsSync(file) ? ["--env-file", file] : [];
+}
+
+/** Geheime Werte aus allen repo-env-Dateien (erkannt am Namen), damit redact() sie entfernen kann */
+export function repoSecrets(dir = REPO_ENV_DIR): string[] {
+  let files: string[] = [];
+  try { files = readdirSync(dir).filter((f) => f.endsWith(".env")); } catch { return []; }
+  const values = files.flatMap((f) => readFileSync(join(dir, f), "utf8").split(/\r?\n/)).flatMap((line) => {
+    const m = line.match(/^([A-Za-z_]\w*)=(.+)$/);
+    return m && /SECRET|PASSWOR|KENNWORT|TOKEN|KEY|CLIENT_ID/i.test(m[1]) && !/_(URL|FILE)$/i.test(m[1]) && m[2].trim().length >= 6 ? [m[2].trim()] : [];
+  });
+  return [...new Set(values)].sort((a, b) => b.length - a.length); // längste zuerst, falls ein Wert im anderen steckt
+}
+
 /** Entfernt Zugangsdaten aus Texten, bevor sie öffentlich in GitHub landen. */
-export function redact(text: string): string {
-  return text
+export function redact(text: string, secrets = repoSecrets()): string {
+  return secrets.reduce((t, s) => t.replaceAll(s, "[Zugangsdaten entfernt]"), text)
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
     .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
@@ -534,6 +557,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo, branchFor(issue.number, phase)),
   ], { GH_TOKEN: ghToken });

@@ -106,6 +106,18 @@ Die Factory liest `.factory/setup.json` im Ziel-Repo:
 
 `/kiro-init` legt sie passend zum Stack an. Braucht dein Stack eine andere Laufzeit als Node oder Python, ergänzt `/kiro-init` eine `.factory/Dockerfile`, die auf dem Factory-Image aufbaut.
 
+### Zugang zu Testsystemen
+
+Braucht ein Repo beim Entwickeln ein Testsystem, etwa eine Test-API im Heimnetz, legst du die Zugangsdaten auf dem Server ab, nie im Repo:
+
+```bash
+sudo install -d -m 700 /etc/software-factory/repo-env
+sudo install -m 600 /dev/null /etc/software-factory/repo-env/besitzer__repo.env   # klein geschrieben, zwei Unterstriche
+sudo nano /etc/software-factory/repo-env/besitzer__repo.env                       # NAME=wert je Zeile, ohne Anführungszeichen
+```
+
+Der Runner gibt die Werte als Umgebungsvariablen an Design, Bau und Abnahme genau dieses Repos weiter, ab dem nächsten Lauf und ohne Neustart. Der Agent kann sie lesen. Trage deshalb nur Zugänge zu Testsystemen ohne echte Daten ein, nie Produktivzugänge oder ein Vault-Passwort.
+
 ## Claude-Abo: was ist erlaubt?
 
 Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem eigenen Server. Angemeldet wird mit deinem eigenen Abo über `claude setup-token`, den Weg, den Anthropic für Skripte und CI dokumentiert ([Authentication](https://code.claude.com/docs/en/authentication)). Das Repo speichert oder teilt keine fremden Logins.
