@@ -29,10 +29,15 @@ RUN chmod +x /usr/local/bin/factory-* /factory/entrypoint.sh /factory/preview.sh
 # Claude Code als normaler Nutzer installieren (offizieller Installer)
 USER pwuser
 ENV HOME=/home/pwuser
-RUN curl -fsSL https://claude.ai/install.sh | bash
+# Version kommt von scripts/build-image.sh. Ändert sie sich, wird ab hier neu gebaut, sonst greift der Cache.
+ARG CLAUDE_CODE_VERSION=latest
+RUN curl -fsSL https://claude.ai/install.sh | bash -s -- "$CLAUDE_CODE_VERSION"
 # Python-Projekte: uv (verwaltet Python-Versionen und Pakete selbst)
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 ENV PATH=/home/pwuser/.local/bin:$PATH
+
+# Daran erkennt scripts/build-image.sh abgelöste Job-Images beim Aufräumen
+LABEL sf.image=job
 
 WORKDIR /work
 ENTRYPOINT ["/factory/entrypoint.sh"]

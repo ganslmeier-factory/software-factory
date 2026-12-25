@@ -256,6 +256,8 @@ Hast du einen Verbesserungs-PR gemergt, holst du die neue Version auf den Server
 factory-rollout
 ```
 
+Der Befehl bringt auch Claude Code im Job-Image auf die neueste Version und zeigt sie an. Du kannst ihn deshalb auch ohne neuen PR ausführen, etwa wenn ein neues Modell erscheint. Laufende Jobs arbeiten mit dem bisherigen Image zu Ende.
+
 > Damit Verbesserungs-PRs bei dir landen, brauchst du eine eigene Kopie: Hast du auf dem Server deinen Fork geklont (Tipp in Schritt 3), trägt `add-repo.sh` ihn automatisch als `factoryRepo` ein. Sonst kannst du ihn später in `/etc/software-factory/config.json` eintragen.
 
 ## 12. Einstellungen
@@ -304,7 +306,7 @@ Der Standard `maxParallel: 2` passt zum KVM 2: zwei Läufe mit je bis zu 3 GB pl
 | Status **Fehlgeschlagen** | Der Fehler steht als Kommentar im Issue. Ursache beheben, dann im Issue kommentieren |
 | Vorschau lädt nicht | Nach jedem neuen Stand braucht sie 1–2 Minuten. Ist schon eine Vorschau aktiv (`preview.max`), bekommt der PR keine weitere. Mit Domain: Zeigt die Subdomain auf den Server und sind Port 80 und 443 offen? |
 | Claude-Limit erreicht | Die Läufe schlagen fehl, bis dein Limit zurückgesetzt ist. `maxParallel` senken oder auf API-Key umsteigen |
-| Neue Version der Factory holen | `factory-rollout` |
+| Neue Version der Factory und von Claude Code holen | `factory-rollout` |
 
 ## Was die Factory nie tut
 
