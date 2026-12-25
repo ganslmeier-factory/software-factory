@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, designFilesIn, humanCommentsSinceFactory, labelState, lastFactoryMarker, modelFor, readJobFile, redact,
+  buildPrompt, caddyConfig, designFilesIn, humanCommentsSinceFactory, labelState, lastFactoryMarker, modelFor, readJobFile, redact, repoEnvArgs, repoEnvFile, repoSecrets,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -59,6 +59,24 @@ test("redact entfernt Zugangsdaten aus öffentlichen Texten", () => {
   assert.ok(!out.includes("ghp_0123"));
   assert.ok(!out.includes("github_pat_11"));
   assert.ok(!out.includes("geheim"));
+});
+
+test("Test-Zugänge gehen nur an das eigene Repo und nur an Design, Bau und Abnahme", () => {
+  const d = tmp();
+  const file = repoEnvFile("Besitzer/Mein-Repo", d);
+  assert.deepEqual(repoEnvArgs("Besitzer/Mein-Repo", "build", d), []);
+  writeFileSync(file, "TOMEDO_BASE_URL=http://192.0.2.10:8080/api/v4\n");
+  for (const phase of ["design", "build", "accept"] as const) assert.deepEqual(repoEnvArgs("besitzer/mein-repo", phase, d), ["--env-file", file]);
+  for (const phase of ["spec", "check"] as const) assert.deepEqual(repoEnvArgs("Besitzer/Mein-Repo", phase, d), []);
+  assert.deepEqual(repoEnvArgs("Besitzer/anderes", "build", d), []);
+});
+
+test("redact entfernt geheime Werte aus repo-env, Adressen bleiben lesbar", () => {
+  const d = tmp();
+  assert.deepEqual(repoSecrets(join(d, "fehlt")), []);
+  writeFileSync(join(d, "a__b.env"), "# Notiz\nTOMEDO_BASE_URL=http://192.0.2.10:8080\nTOMEDO_TOKEN_URL=https://example.invalid/token\nTOMEDO_CLIENT_SECRET=abc+def/123=\n");
+  const out = redact("Fehler bei http://192.0.2.10:8080 mit abc+def/123= https://example.invalid/token", repoSecrets(d));
+  assert.equal(out, "Fehler bei http://192.0.2.10:8080 mit [Zugangsdaten entfernt] https://example.invalid/token");
 });
 
 // ---------- Wer darf der Factory Anweisungen geben? ----------

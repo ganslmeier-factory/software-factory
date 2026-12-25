@@ -25,6 +25,7 @@ Deine Umgebung:
 6. **Belege statt Behauptungen.** Vor dem Review läuft `factory-verify` auf dem finalen, gepushten Commit. Bei sichtbaren Änderungen Screenshots mit `factory-screenshot`.
 7. **Nur aufräumen, was du gestartet hast.** Dev-Server auf freiem Port starten, PID merken, vor dem Ende stoppen. Nie Prozesse per Name beenden.
 8. **Technisch festgefahren heißt `failed`:** drei Fix-Runden am selben Fehler, kaputte Toolchain, Sackgasse → `factory-report failed "<Grund>"` und beenden.
+9. **Zugänge zu Testsystemen** stehen, falls eingerichtet, als Umgebungsvariablen bereit. Nutze sie nur so, wie es `.kiro/steering/` erlaubt. Gib die Werte nie aus und schreibe sie nie in Dateien, Commits, Issues oder Pull Requests.
 
 ## Phase „Spec"
 
