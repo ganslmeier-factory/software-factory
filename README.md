@@ -123,7 +123,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/activity.test.ts runner/terminal.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/picks.test.ts runner/activity.test.ts runner/terminal.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -157,6 +157,10 @@ Die Konsole bietet Opus 5.6 (`claude-opus-5-6`), Fable 5.2 (`claude-fable-5-2`),
 ```
 
 `[x]` fertig, `[~]` in Arbeit, `[ ]` offen, `[!]` blockiert. `#14` am Zeilenende verknüpft den Schritt mit einem Issue. Jede `##`-Überschrift ist eine Phase; `(aktuell)` markiert, wo das Projekt steht (ohne Markierung gilt die erste Phase mit offenen Schritten). Eingerückte Unterpunkte sind Notizen. Die Prüfung nennt im Bericht den passenden Plan-Schritt, die Umsetzung pflegt ihren Schritt im selben PR (`[~]` bzw. `[x]`). Die Konsole zeigt den Plan jedes Projekts mit Links ins Repo und, solange die Factory ein verknüpftes Issue bearbeitet, dessen Status.
+
+**Nachtliste per Checkbox.** Jeder offene Plan-Schritt hat in der Konsole eine Checkbox. Der Haken setzt an den offenen Issues des Schritts die Labels `factory` und `auto`, ohne Haken werden beide entfernt; der Stand (`factory:<status>`) bleibt, ein neuer Haken macht dort weiter. Als Issues eines Schritts zählen die `#`-Verweise in `PLAN.md` und offene Issues, die seine Kennung am Titelanfang oder in einer Zeile `Spec:` bzw. `Plan-Schritt:` nennen. Hat ein Schritt mehrere, startet das nächste erst, wenn das vorige gemergt ist. Läuft ein Issue gerade oder wartet sein PR auf dich, ist die Checkbox gesperrt.
+
+Hat ein Schritt noch kein Issue, legt der Haken eines an. Die Factory schreibt dann sofort (auch außerhalb des Nachtfensters, ohne Nachtbudget) die `requirements.md` und öffnet einen PR von `factory/spec-<nr>`: Status *Spec-Freigabe*. Mit dem Merge gibst du die Spec frei, danach läuft das Issue wie jedes andere auf der Nachtliste. Ein Kommentar im Issue schickt die Spec zur Überarbeitung zurück. Diese Freigabe bleibt auch bei voller Automatik beim Menschen. Modell: `models.spec`, sonst `model`.
 
 **Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Übersicht (laufende Jobs, Warteschlange, offene Entscheidungen, Wochenzahlen), Modell pro Rolle, Design-Freigabe, Parallelität und Zeitlimits, Status der Zugänge. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
 

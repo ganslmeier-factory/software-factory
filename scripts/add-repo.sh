@@ -13,6 +13,8 @@ label() { gh label create "$1" -R "$REPO" --color "$2" --description "$3" --forc
 echo "Labels in $REPO:"
 label "factory"                "5319E7" "Die Software Factory soll dieses Issue bearbeiten"
 label "factory:new"            "D4C5F9" "Factory: Neu, noch nicht geprüft"
+label "factory:spec"           "BFD4F2" "Factory: schreibt die Spec"
+label "factory:spec_review"    "F2A2C9" "Factory: Spec liegt als PR vor, Merge gibt frei"
 label "factory:checking"       "BFD4F2" "Factory: prüft Spec bzw. Bug-Beschreibung"
 label "factory:question"       "FBCA04" "Factory: Rückfrage, braucht eine Antwort von dir"
 label "factory:rejected"       "B60205" "Factory: so nicht baubar, Spec überarbeiten"

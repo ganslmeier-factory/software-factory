@@ -8,18 +8,20 @@ import { readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 import { dirname, basename, join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import {
-  CONFIG_PATH, NIGHTLY_DIR, NIGHTLY_LABEL, STATUS, STEPS, consoleState, nightlyFile, factoryLogin, jobDir, listContainers, loadConfig, modelFor,
+  CONFIG_PATH, NIGHTLY_DIR, NIGHTLY_LABEL, STATUS, STEPS, consoleState, nightlyFile, factoryLogin, gh, jobDir, listContainers, loadConfig, modelFor,
   readJobFile, readJobJson, redact, type Config, type Phase,
 } from "./main.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
-import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf } from "./automation.ts";
+import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf, onNightList } from "./automation.ts";
+import { SPEC_TAG, setPick, stepIssues, stepPick, waitsFor, type OpenIssue } from "./picks.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import { controlToken, socketRequest, terminalApi, vendorFile, websocket } from "./terminal.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
+  { key: "spec", name: "Spec", what: "Schreibt requirements.md für ausgewählte Plan-Schritte ohne Issue" },
   { key: "check", name: "Prüfung", what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
   { key: "design", name: "Design", what: "Schreibt design.md und tasks.md" },
   { key: "build", name: "Umsetzung", what: "Arbeitet tasks.md ab, schreibt Code und Tests" },
@@ -226,26 +228,30 @@ export function nightlyView(dir: string, repos: string[], issues: Map<string, Ni
 
 // ---------- Abarbeitungsplan ----------
 
+/** Ein frisch ausgewählter Schritt steht kurz auf „Neu“, bis der Runner mit der Spec anfängt */
+const stageName = (i: ConsoleIssue) => i.stage === "new" && i.needsSpec ? "Spec folgt" : STATUS[i.stage]?.name ?? i.stage;
+
 /**
  * Plan eines Repos für die Konsole: Phasen mit Fortschritt, je Schritt Link aufs Issue und, solange die Factory
  * das Issue bearbeitet, dessen aktueller Status. Der Status aus PLAN.md bleibt maßgeblich für fertig/offen.
  */
-export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>) {
+export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>, open?: OpenIssue[]) {
   const repoUrl = `https://github.com/${repo}`;
   if (!info || info.state !== "ok" || !info.plan) {
     return { repo, repoUrl, state: info?.state ?? "error", error: info?.error ?? "", planUrl: "", title: "", phases: [], current: null, done: 0, total: 0 };
   }
-  const phases = info.plan.phases.map((p) => ({
+  const plan = info.plan;
+  const phases = plan.phases.map((p) => ({
     title: p.title, current: p.current, ...progress(p.steps),
     steps: p.steps.map((s) => {
-      const refs = s.issues ?? (s.issue ? [s.issue] : []);
+      const refs = stepIssues(plan, s, s.status === "done" ? [] : open);
       const live = refs.map((n) => issues.find((i) => i.repo === repo && i.number === n)).find(Boolean);
       const busy = refs.some((n) => running.has(`${repo}#${n}`));
       // Für die Automatik freigegeben: ein verknüpftes, offenes Factory-Issue trägt das Label "auto"
       const auto = s.status !== "done" && refs.some((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto));
       return {
-        ...s, auto, refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
-        live: busy ? "Läuft" : live ? (STATUS[live.stage]?.name ?? live.stage) : "",
+        ...s, auto, pick: stepPick(plan, s, open, (n) => running.has(`${repo}#${n}`)), refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
+        live: busy ? "Läuft" : live ? stageName(live) : "",
         liveHuman: !!live && HUMAN.has(live.stage),
       };
     }),
@@ -258,13 +264,17 @@ export function projectView(repo: string, info: PlanInfo | undefined, issues: Co
 // ---------- Nachtliste ----------
 
 /** Issues mit Label "auto" je Repo, mit dem Plan-Schritt, der in PLAN.md auf sie verweist */
-export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>) {
+export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>, open = new Map<string, OpenIssue[]>(), label = "factory") {
   return issues.filter((i) => i.auto).map((i) => {
-    const step = plans.get(i.repo)?.plan?.phases.flatMap((p) => p.steps).find((s) => s.issue === i.number);
+    const plan = plans.get(i.repo)?.plan, others = open.get(i.repo);
+    const step = plan?.phases.flatMap((p) => p.steps).find((s) => stepIssues(plan, s, others).includes(i.number));
     const live = running.has(`${i.repo}#${i.number}`);
     return {
       repo: i.repo, number: i.number, title: i.title, url: i.url, stage: i.stage,
-      stageName: live ? "Läuft" : STATUS[i.stage]?.name ?? i.stage, running: live, human: !live && HUMAN.has(i.stage),
+      stageName: live ? "Läuft" : stageName(i), running: live, human: !live && HUMAN.has(i.stage),
+      // Die Spec entsteht sofort, alles andere wartet aufs Nachtfenster
+      now: i.stage === "spec" || (i.stage === "new" && !!i.needsSpec),
+      waitsFor: i.stage === "new" ? waitsFor(plan, i.number, others, label) ?? null : null,
       step: step ? { id: step.id, text: step.text } : null,
     };
   });
@@ -347,7 +357,7 @@ const escHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)
 
 // ---------- Server ----------
 
-const HUMAN = new Set(["question", "rejected", "design_review", "review", "failed"]);
+const HUMAN = new Set(["question", "spec_review", "rejected", "design_review", "review", "failed"]);
 
 async function tile(cfg: Config): Promise<TileStatus> {
   let jobs: Awaited<ReturnType<typeof listContainers>> = [];
@@ -388,11 +398,11 @@ async function state(cfg: Config) {
       }),
     }; }),
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
-      .map((i) => ({ ...i, stageName: STATUS[i.stage]?.name ?? i.stage, human: HUMAN.has(i.stage) })),
+      .map((i) => ({ ...i, stageName: stageName(i), human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
     automation: { ...automationOf(cfg), night: consoleState.night, label: AUTO_LABEL },
-    nightList: nightList(issues, consoleState.plans, busy),
-    projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy)),
+    nightList: nightList(issues, consoleState.plans, busy, consoleState.openIssues, cfg.label),
+    projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy, consoleState.openIssues.get(r))),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
     stats: weekStats(metrics),
@@ -404,6 +414,35 @@ async function state(cfg: Config) {
       terminal: cfg.console?.terminalPassword ? "an" : "aus",
     },
   };
+}
+
+// Ein Haken nach dem anderen, damit ein Doppelklick kein zweites Issue anlegt
+let picking: Promise<unknown> = Promise.resolve();
+
+/** Haken an einem Plan-Schritt setzen oder entfernen (siehe picks.ts) */
+async function pickStep(cfg: Config, body: any): Promise<{ status: number; data: unknown }> {
+  const { repo, step, on } = body ?? {};
+  if (typeof repo !== "string" || !cfg.repos.includes(repo) || typeof step !== "string" || typeof on !== "boolean") return { status: 400, data: { errors: ["Ungültige Auswahl"] } };
+  const plan = consoleState.plans.get(repo)?.plan;
+  if (!plan) return { status: 409, data: { errors: ["Der Plan ist gerade nicht lesbar, bitte gleich noch einmal versuchen"] } };
+  try {
+    const running = new Set((await listContainers()).filter((c) => c.running && c.repo === repo).map((c) => c.issue));
+    const r = await setPick(repo, plan, step, on, { gh, label: cfg.label, isRunning: (n) => running.has(n) });
+    if ("error" in r) return { status: 409, data: { errors: [r.error] } };
+    // Anzeige sofort nachziehen, der nächste Durchlauf bestätigt sie
+    const before = consoleState.issues.get(repo) ?? [];
+    consoleState.openIssues.set(repo, r.open);
+    consoleState.issues.set(repo, r.open.filter((i) => i.labels.some((l) => l.name.toLowerCase() === cfg.label.toLowerCase())).map((i) => {
+      const stage = i.labels.find((l) => l.name.startsWith("factory:"))?.name.slice("factory:".length) ?? "new";
+      const known = before.find((b) => b.number === i.number);
+      return { repo, number: i.number, title: i.title, url: i.url, stage, auto: onNightList(i), needsSpec: known ? known.needsSpec : i.body.includes(SPEC_TAG) };
+    }).sort((a, b) => a.number - b.number));
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick", repo, step, on }));
+    return { status: 200, data: { ok: true, message: r.message } };
+  } catch (e) {
+    console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick-error", repo, step, error: String(e).slice(0, 300) }));
+    return { status: 502, data: { errors: [`GitHub hat die Änderung nicht angenommen: ${redact(String(e)).slice(0, 200)}`] } };
+  }
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
@@ -501,6 +540,15 @@ function handle(path: string) {
       console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:config", fields: Object.keys(update), ...(viaTerminal ? { via: "terminal" } : {}) }));
       return json({ ok: true, config: publicConfig(config) });
     }
+    if (req.method === "POST" && url.pathname === "/api/plan/pick") {
+      if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
+      let body: unknown;
+      try { body = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
+      const run = picking.then(() => pickStep(cfg, body));
+      picking = run.catch(() => {});
+      const { status, data } = await run;
+      return json(data, status);
+    }
     return new Response("Nicht gefunden", { status: 404 });
   };
 }
@@ -584,7 +632,8 @@ ul.tasks li.done{color:var(--fg2)}ul.tasks li.now{color:var(--fg1);font-weight:6
 ul.plan{list-style:none;margin:0 0 8px;padding:0}ul.plan li{display:flex;align-items:baseline;gap:10px;padding:6px 0;border-bottom:1px solid var(--border-1);font-size:14px}ul.plan li:last-child{border-bottom:0}
 ul.plan .st{flex:0 0 18px;text-align:center;font-weight:700;color:var(--fg4)}ul.plan .done .st{color:var(--success)}ul.plan .doing .st{color:var(--fg1)}ul.plan .blocked .st{color:var(--signal)}
 ul.plan .pill.auto{border-color:var(--cyber-gelb);color:var(--fg1);white-space:nowrap}ul.plan li.isauto .st{color:var(--cyber-gelb)}
-ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(--fg1)}ul.plan .tx{flex:1}ul.plan .ref{white-space:nowrap}
+ul.plan .pk{flex:0 0 18px;align-self:center;display:flex}ul.plan .pk input{width:18px;height:18px;margin:0;accent-color:var(--accent);cursor:pointer}ul.plan .pk input:disabled{cursor:default;opacity:.45}
+ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wrap}ul.plan .tx{flex:1 1 calc(100% - 60px)}ul.plan .pk{align-self:flex-start;margin-top:2px}}ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(--fg1)}ul.plan .tx{flex:1}ul.plan .ref{white-space:nowrap}
 .proj{border-top:1px solid var(--border-1);padding:12px 0}.proj:first-of-type{border-top:0;padding-top:0}
 .proj>summary{flex-wrap:wrap}.proj .pname{font-weight:700;color:var(--fg1)}.proj .pbar{flex:0 0 120px;align-self:center}
 .phase{margin:8px 0 0 26px}.phase>summary{font-size:13px;font-weight:600;color:var(--fg2)}.phase .eyebrow{color:var(--fg1)}
@@ -627,8 +676,9 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
   </div>
   <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><div id="night-banner"></div><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
   <p class="hint" id="night-sum"></p>
-  <p class="hint">Auf die Liste kommt ein Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>. Sag Claude zum Beispiel „heute Nacht L8 und M1“, dann legt Claude die Issues mit Spec an und verknüpft sie in PLAN.md. Herunter nimmst du es, indem du das Label <span class="mono">auto</span> entfernst.</p></div>
-  <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><div id="projects"><p class="empty">Lade …</p></div>
+  <p class="hint">Auswählen kannst du unten im Abarbeitungsplan: Haken setzen oder entfernen. Auf der Liste steht jedes Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>.</p></div>
+  <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><p class="msg" id="m-plan" role="status" style="margin:0 0 8px"></p><div id="projects"><p class="empty">Lade …</p></div>
+  <p class="hint">Haken = die Factory arbeitet den Schritt nachts ab. Hat er noch kein Issue, schreibt sie zuerst die Spec als Pull Request, und du gibst sie mit dem Merge frei. Mehrere Issues eines Schritts laufen nacheinander, jeweils nach deinem Merge. Grau = gerade nichts auszuwählen: läuft schon, wartet auf dein Review, ist blockiert, oder alle Issues sind geschlossen.</p>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert · ☾ Automatik = für die automatische Umsetzung freigegeben (Issue mit Label <span class="mono">auto</span>). Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
@@ -713,8 +763,8 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
 <script>
 const $=(s)=>document.querySelector(s);
 const esc=(t)=>String(t??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const PHASE={check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
-const PSHORT={check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+const PHASE={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+const PSHORT={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
 function prog(p){if(!p)return '<span class="muted">–</span>';
   const eta=p.overdue?'<span class="eta late">länger als üblich (sonst ~'+p.usualMinutes+' min)</span>':p.remainingMinutes!=null?'<span class="eta">noch ca. '+p.remainingMinutes+' min</span>':'<span class="eta">Restzeit noch unbekannt</span>';
   const how=p.basis==="tasks"?"Anteil abgehakter Aufgaben in tasks.md":"Laufzeit im Vergleich zur üblichen Dauer dieser Phase";
@@ -734,6 +784,12 @@ document.querySelectorAll("nav button").forEach((b)=>b.addEventListener("click",
   if(b.dataset.tab==="claude")openClaude();
 }));
 async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.errors||[r.statusText]).join(" · "));return d;}
+const PICKING=new Map(); // Haken, die gerade gespeichert werden
+$("#projects").addEventListener("change",async(ev)=>{const c=ev.target;if(!c.dataset.step)return;
+  const on=c.checked,m=$("#m-plan");PICKING.set(c.id,on);c.disabled=true;m.className="msg";m.textContent="Speichere …";
+  try{const d=await api("/api/plan/pick",{method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify({repo:c.dataset.repo,step:c.dataset.step,on})});m.className="msg ok";m.textContent=d.message;}
+  catch(e){m.className="msg err";m.textContent=e.message;}
+  PICKING.delete(c.id);await loadState();document.getElementById(c.id)?.focus();});
 async function loadState(){
   try{
     const s=await api("/api/state");
@@ -773,13 +829,16 @@ async function loadState(){
     const openProj=new Set([...document.querySelectorAll("#projects details[open]")].map((d)=>d.dataset.key));
     const firstLoad=!$("#projects details");
     const SYM={done:"✓",doing:"●",open:"○",blocked:"!"};
-    const step=(r,x)=>'<li class="'+x.status+(x.auto?" isauto":"")+'"><span class="st">'+SYM[x.status]+'</span><span class="tx">'+esc(x.text)+'</span>'
+    const step=(r,x)=>{const k=x.id||x.text,pid="pk-"+r.repo+"|"+k,p=x.pick,busy=PICKING.get(pid);
+      return '<li class="'+x.status+(x.auto?" isauto":"")+'"><span class="pk">'+(p?'<input type="checkbox" id="'+esc(pid)+'" data-repo="'+esc(r.repo)+'" data-step="'+esc(k)+'" title="'+esc(p.hint)+'"'+((busy===undefined?p.checked:busy)?" checked":"")+(p.enabled&&busy===undefined?"":" disabled")+'>':'')+'</span><span class="st">'+SYM[x.status]+'</span>'
+      +(p&&p.enabled?'<label class="tx" for="'+esc(pid)+'" title="'+esc(p.hint)+'">'+esc(x.text)+'</label>':'<span class="tx"'+(p?' title="'+esc(p.hint)+'"':'')+'>'+esc(x.text)+'</span>')
       +(x.live?'<span class="pill"><span class="dot '+(x.liveHuman?"you":"run")+'"></span>'+esc(x.live)+'</span>':'')
       +(x.auto?'<span class="pill auto" title="Für die automatische Umsetzung freigegeben (Label auto, Nachtliste)">☾ Automatik</span>':'')
-      +(x.refs||[]).map((r)=>'<a class="ref mono" href="'+esc(r.url)+'" target="_blank" rel="noopener">#'+r.number+'</a>').join(" ")+'</li>';
+      +(x.refs||[]).map((r)=>'<a class="ref mono" href="'+esc(r.url)+'" target="_blank" rel="noopener">#'+r.number+'</a>').join(" ")+'</li>';};
     const phase=(r,p)=>{const key=r.repo+"|"+p.title,open=firstLoad?p.current:openProj.has(key);
       return '<details class="fold phase" data-key="'+esc(key)+'"'+(open?" open":"")+'><summary><span class="eyebrow">'+esc(p.title||"Schritte")+(p.current?" · aktuell":"")+'</span><span class="muted">'+p.done+' von '+p.total+' fertig</span></summary>'
         +(p.steps.length?'<ul class="plan">'+p.steps.map((x)=>step(r,x)).join("")+'</ul>':'<p class="empty">Noch keine Schritte.</p>')+'</details>';};
+    const focused=document.activeElement&&document.activeElement.dataset.step?document.activeElement.id:"";
     $("#projects").innerHTML=s.projects.length?s.projects.map((r)=>{const name=r.repo.split("/")[1],key=r.repo,open=firstLoad||openProj.has(key);
       if(r.state!=="ok")return '<div class="proj"><span class="dot '+(r.state==="missing"?"err":"")+'" style="display:inline-block;margin-right:8px"></span><a class="pname" href="'+esc(r.repoUrl)+'" target="_blank" rel="noopener">'+esc(name)+'</a> '
         +(r.state==="missing"?'<span class="warn">Kein PLAN.md im Repo. Die Factory nimmt hier keine neuen Issues an.</span>':'<span class="muted">Plan gerade nicht lesbar'+(r.error?": "+esc(r.error):"")+'</span>')+'</div>';
@@ -789,6 +848,7 @@ async function loadState(){
         +'<span class="pbar bar"><i style="width:'+(cur&&cur.total?Math.round(100*cur.done/cur.total):100)+'%"></i></span>'
         +'<a class="muted" href="'+esc(r.planUrl)+'" target="_blank" rel="noopener">PLAN.md</a></summary>'
         +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
+    if(focused)document.getElementById(focused)?.focus();
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
     $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity],["Claude-Terminal",s.access.terminal]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
@@ -808,9 +868,9 @@ function renderNight(s){const a=s.automation;if(!a)return;
   $("#night-sum").innerHTML=nightSummary(a);$("#auto-night").innerHTML=nightSummary(a);
   const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
   const list=s.nightList||[];
-  $("#t-night").innerHTML=list.length?list.map((i)=>'<tr><td>'+esc(i.repo.split("/")[1])+'</td><td>'+(i.step?'<strong style="color:var(--fg1)">'+esc(i.step.id)+'</strong> '+esc(i.step.id?i.step.text.replace(i.step.id,"").trim():i.step.text):'<span class="muted">'+esc(i.title)+'</span>')+'</td>'
+  $("#t-night").innerHTML=list.length?list.map((i)=>'<tr><td>'+esc(i.repo.split("/")[1])+'</td><td>'+(i.step?'<strong style="color:var(--fg1)">'+esc(i.step.id)+'</strong> '+esc(i.step.id?i.step.text.replace(i.step.id,"").trim():i.step.text)+(i.title!==i.step.text?'<div class="muted">'+esc(i.title)+'</div>':''):'<span class="muted">'+esc(i.title)+'</span>')+'</td>'
     +'<td><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a></td>'
-    +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(!i.running&&!i.human&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
+    +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(i.waitsFor?"Wartet auf Merge von #"+i.waitsFor:!i.running&&!i.human&&!i.now&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
     :'<tr><td class="empty" colspan="4">Nichts auf der Nachtliste.</td></tr>';}
 let CFG=null,CHOICES=[],ALIASES=[];
 function modelName(v){return (CHOICES.concat(ALIASES).find((m)=>m.value===v)||{label:v}).label;}
@@ -843,7 +903,7 @@ async function save(body,msg,btn){
   btn.disabled=false;
 }
 $("#save-roles").addEventListener("click",(ev)=>{
-  const models={};for(const r of ["check","design","build","accept","improve"]){const v=readModel($("#r-"+r));if(v===null)return;models[r]=v;}
+  const models={};for(const r of ["spec","check","design","build","accept","improve"]){const v=readModel($("#r-"+r));if(v===null)return;models[r]=v;}
   const model=readModel($("#f-model"));if(model===null)return;
   save({model,models,designGate:$("#f-gate").value,designPhase:$("#f-dphase").value==="true"},$("#m-roles"),ev.currentTarget);
 });

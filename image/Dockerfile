@@ -24,6 +24,7 @@ COPY image/improve.sh /factory/improve.sh
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/
+COPY local-skills/kiro-spec/template.md /factory/workflows/kiro/templates/requirements.md
 RUN chmod +x /usr/local/bin/factory-* /factory/entrypoint.sh /factory/preview.sh /factory/improve.sh
 
 # Claude Code als normaler Nutzer installieren (offizieller Installer)

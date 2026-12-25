@@ -11,7 +11,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 type Run = {
-  t: string; repo: string; issue: number; phase: "check" | "design" | "build" | "accept"; mode?: string;
+  t: string; repo: string; issue: number; phase: "spec" | "check" | "design" | "build" | "accept"; mode?: string;
   status: string; seconds: number | null; turns: number | null; costUsd: number | null; model?: string;
 };
 

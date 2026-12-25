@@ -11,8 +11,9 @@ import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 import {
-  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, nightUsage, nightWindow, onNightList, type Automation,
+  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
 } from "./automation.ts";
+import { SPEC_TAG, fetchOpenIssues, waitsFor, type OpenIssue } from "./picks.ts";
 
 export type Config = {
   repos: string[];
@@ -55,14 +56,17 @@ export type Config = {
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; auto?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
-export type Phase = "check" | "design" | "build" | "accept";
+export type Phase = "spec" | "check" | "design" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 export const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
 // Status eines Issues (Label factory:<status>) und die Spalte dazu auf dem Board
-export const STATUS: Record<string, { name: string; color: string; description: string }> = {
+// column = vorhandene Board-Spalte mitbenutzen, statt eine neue anzulegen (neue Spalten setzen die Zuordnung aller Karten zurück)
+export const STATUS: Record<string, { name: string; color: string; description: string; column?: string }> = {
   new: { name: "Neu", color: "GRAY", description: "Angelegt, die Factory hat es noch nicht geprüft" },
+  spec: { name: "Spec wird geschrieben", color: "BLUE", description: "Die Factory schreibt requirements.md", column: "In Prüfung" },
+  spec_review: { name: "Spec-Freigabe", color: "PINK", description: "Die Spec liegt als Pull Request vor, der Merge gibt sie frei", column: "Rückfrage" },
   checking: { name: "In Prüfung", color: "BLUE", description: "Die Factory prüft Spec bzw. Bug-Beschreibung" },
   question: { name: "Rückfrage", color: "YELLOW", description: "Die Factory braucht eine Antwort von dir" },
   rejected: { name: "Abgelehnt", color: "RED", description: "So nicht baubar, die Spec muss überarbeitet werden" },
@@ -90,11 +94,13 @@ export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
 export const factoryLogin = () => FACTORY_LOGIN;
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
-export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean };
+export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean };
 /** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
 export type PlanInfo = { state: "ok" | "missing" | "error"; plan?: Plan; url?: string; error?: string; checkedAt: string };
 export const consoleState = {
   issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), nightlyIssues: new Map<string, NightlyIssue[]>(),
+  /** Alle offenen Issues je Repo, auch ohne Label "factory": Grundlage für die Checkboxen im Plan */
+  openIssues: new Map<string, OpenIssue[]>(),
   lastTickAt: "", lastError: "",
   /** Stand der Automatik nach dem letzten Durchlauf: Fenster, Verbrauch der Nacht, warum gerade nichts startet */
   night: { inside: false, start: "", runs: 0, costUsd: 0, running: 0, blocked: "" },
@@ -277,8 +283,15 @@ export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] 
   return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
 }
 
-async function findPr(repo: string, n: number, state: "open" | "merged" | "all") {
-  const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${n}`, "--state", state, "--json", "number,url,state"]));
+/** Job-Branch: Die Spec bekommt einen eigenen, weil ihr Pull Request vor dem Bau gemergt wird */
+export const branchFor = (n: number, phase?: Phase) => phase === "spec" ? `factory/spec-${n}` : `factory/${n}`;
+
+/** Soll die Factory zu diesem Issue erst die Spec schreiben? Nach dem Merge steht ein Kommentar mit Marker spec_ok im Issue. */
+export const needsSpec = (issue: Issue) => (issue.body ?? "").includes(SPEC_TAG)
+  && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}spec_ok`));
+
+async function findPr(repo: string, n: number, state: "open" | "merged" | "all", phase?: Phase) {
+  const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", branchFor(n, phase), "--state", state, "--json", "number,url,state"]));
   return prs[0] as { number: number; url: string; state: string } | undefined;
 }
 
@@ -303,11 +316,12 @@ async function initBoard(cfg: Config) {
 
     // Spalten im Standardfeld "Status" einrichten (ersetzt Todo / In Progress / Done)
     const status = fields.find((f) => f.name === "Status");
+    const columns = Object.values(STATUS).filter((s) => !s.column);
     const have = new Set((status?.options ?? []).map((o: any) => o.name));
-    if (status && Object.values(STATUS).some((s) => !have.has(s.name))) {
-      const options = Object.values(STATUS).map((s) => `{name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`).join(", ");
+    if (status && columns.some((s) => !have.has(s.name))) {
+      const options = columns.map((s) => `{name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`).join(", ");
       await gh(["api", "graphql", "-f", `query=mutation { updateProjectV2Field(input: {fieldId: "${status.id}", singleSelectOptions: [${options}]}) { clientMutationId } }`]);
-      log("board:columns", { columns: Object.values(STATUS).map((s) => s.name) });
+      log("board:columns", { columns: columns.map((s) => s.name) });
     }
     if (!fields.find((f) => f.name === "Schritt")) {
       await gh(["project", "field-create", String(number), "--owner", owner, "--name", "Schritt",
@@ -327,7 +341,7 @@ async function initBoard(cfg: Config) {
 
 async function syncBoard(cfg: Config, url: string, status: string, step?: string) {
   if (!board || !cfg.project) return;
-  const optionId = board.status.options[STATUS[status]?.name];
+  const optionId = board.status.options[STATUS[status]?.column ?? STATUS[status]?.name];
   if (!optionId) return;
   const key = `${status}:${step ?? ""}`;
   let entry = boardItems.get(url);
@@ -395,7 +409,11 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     : phase === "build"
       ? ` Gehört das Issue zu einem Schritt in \`${PLAN_FILE}\`, aktualisiere ihn im selben PR: \`[~]\` mit \`#${issue.number}\` am Zeilenende, solange der Schritt noch nicht ganz erledigt ist, \`[x]\`, wenn dieser PR ihn abschließt. Andere Zeilen von \`${PLAN_FILE}\` änderst du nicht.`
       : "";
-  const start = phase === "check"
+  const start = phase === "spec"
+    ? `Phase **Spec**: Schreibe nur requirements.md für den Plan-Schritt aus dem Issue, setze nichts um. ` +
+      `Trage in \`${PLAN_FILE}\` beim Schritt \`#${issue.number}\` am Zeilenende ein, sonst änderst du dort nichts. ` +
+      `Öffne einen Pull Request von \`${branchFor(issue.number, phase)}\` (ohne „Closes“) und ende mit spec_review oder question.`
+    : phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "design"
       ? `Phase **Design**: Entwirf nur, setze nichts um. Beginne mit \`factory-report architecture "..."\`. Schreibe design.md und tasks.md (Bug: den roten Test), committe und pushe. ` +
@@ -405,10 +423,10 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
           ? `Phase **Umsetzung**: Prüfung und Design sind abgeschlossen (siehe Verlauf). Arbeite tasks.md der Reihe nach ab und hake erledigte Aufgaben ab. design.md ist verbindlich und wird nicht geändert. Beginne mit \`factory-report implementing "..."\`. Ende mit built.`
           : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
         : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
-  const phaseName: Record<Phase, string> = { check: "Prüfung", design: "Design", build: designSeparate ? "Umsetzung" : "Bau", accept: "Abnahme" };
+  const phaseName: Record<Phase, string> = { spec: "Spec", check: "Prüfung", design: "Design", build: designSeparate ? "Umsetzung" : "Bau", accept: "Abnahme" };
   return [
     `# Auftrag`,
-    `- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`,
+    `- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: ${branchFor(issue.number, phase)}`,
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
     `- Phase: ${phaseName[phase]}`,
     `- Modus: ${modeText[mode]}`,
@@ -491,11 +509,11 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
 
-  if (phase === "check" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
+  if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
-      `🏭 Die Factory hat das Issue übernommen und prüft es jetzt. Den Fortschritt siehst du am Status (Label bzw. Board).`);
+      `🏭 Die Factory hat das Issue übernommen und ${phase === "spec" ? "schreibt zuerst die Spec" : "prüft es jetzt"}. Den Fortschritt siehst du am Status (Label bzw. Board).`);
   }
-  const status = phase === "check" ? "checking" : phase === "design" ? "designing" : phase === "build" ? "working" : "accepting";
+  const status = phase === "spec" ? "spec" : phase === "check" ? "checking" : phase === "design" ? "designing" : phase === "build" ? "working" : "accepting";
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
@@ -512,11 +530,11 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${modelFor(cfg, phase)}`,
     "--label", `sf.auto=${opts.auto ? 1 : 0}`,
     ...agentLimits(cfg),
-    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
+    "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
     "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
     "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
-    await imageFor(cfg, repo, `factory/${issue.number}`),
+    await imageFor(cfg, repo, branchFor(issue.number, phase)),
   ], { GH_TOKEN: ghToken });
   log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
 }
@@ -560,6 +578,23 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   return null;
 }
 
+const SPEC_FILE_RE = /^\.kiro\/specs\/[^/]+\/requirements\.md$/;
+
+/** Offener oder gemergter Spec-PR: Pfad der requirements.md und was daran nicht passt */
+export function checkSpecFiles(files: string[], body: string, issue: number): { path?: string; problem?: string } {
+  const path = files.find((f) => SPEC_FILE_RE.test(f));
+  if (!path) return { problem: "Der Pull Request enthält keine `.kiro/specs/<feature>/requirements.md`." };
+  const other = files.find((f) => f !== PLAN_FILE && !f.startsWith(path.slice(0, -"requirements.md".length)));
+  if (other) return { path, problem: `Der Pull Request für die Spec ändert auch \`${other}\`. Erlaubt sind nur der Spec-Ordner und \`${PLAN_FILE}\`.` };
+  // Sonst schlösse der Merge der Spec das Issue, bevor etwas gebaut ist
+  if (new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?):?\\s+#${issue}\\b`, "i").test(body)) return { path, problem: `Der Pull Request würde Issue #${issue} beim Merge schließen. Die Umsetzung kommt aber erst danach.` };
+  return { path };
+}
+async function readSpecPr(repo: string, issue: number, url: string) {
+  const pr = JSON.parse(await gh(["pr", "view", url, "-R", repo, "--json", "files,body"]));
+  return checkSpecFiles((pr.files ?? []).map((f: any) => String(f.path)), String(pr.body ?? ""), issue);
+}
+
 /** Wertet einen beendeten Container aus und räumt ihn weg. `reason` = Grund, warum der Runner ihn beendet hat. */
 async function finish(cfg: Config, c: Container, reason?: string) {
   const dir = jobDir(cfg, c.repo, c.issue);
@@ -569,6 +604,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   try { result = JSON.parse(tail.trim().split("\n").pop() ?? ""); } catch {}
 
   const endStates: Record<Phase, string[]> = {
+    spec: ["spec_review", "question", "failed"],
     check: ["approved", "question", "rejected", "failed"],
     design: ["design_review", "designed", "question", "failed"],
     build: ["accepting", "question", "failed"],
@@ -579,6 +615,10 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   const prev = getState(cfg, c.repo, c.issue);
   let designSha = prev.designSha;
+  if (!problem && c.phase === "spec" && status.status === "spec_review") {
+    const pr = await findPr(c.repo, c.issue, "open", "spec");
+    problem = pr ? (await readSpecPr(c.repo, c.issue, pr.url)).problem ?? null : `Es gibt keinen offenen Pull Request von \`${branchFor(c.issue, "spec")}\`.`;
+  }
   if (!problem && c.phase === "design" && (status.status === "design_review" || status.status === "designed")) {
     const d = await checkDesign(c.repo, c.issue);
     if (d.problem) problem = d.problem; else designSha = d.sha;
@@ -825,7 +865,7 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
   if ((s.lostRetries ?? 0) < 1) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
   await syncBoard(cfg, issue.url, "failed");
-  await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
+  await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? (needsSpec(issue) ? "spec" : "build")}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
   // autoRetries bleibt stehen, sonst könnten verlorene Läufe und Automatik-Neustarts einander endlos anstoßen
   setState(cfg, repo, issue.number, { ...(s.designSha ? { designSha: s.designSha } : {}), ...(s.autoRetries ? { autoRetries: s.autoRetries } : {}) });
@@ -849,6 +889,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   const plan = await fetchPlan(repo);
   consoleState.plans.set(repo, plan);
   if (plan.state === "error") log("plan:error", { repo, error: plan.error });
+
+  // Nur für die Checkboxen und die Reihenfolge der Nachtliste: ein Fehler hier hält sonst nichts auf
+  try { consoleState.openIssues.set(repo, await fetchOpenIssues(gh, repo)); }
+  catch (e) { log("issues:error", { repo, error: String(e).slice(0, 200) }); }
 
   // Label entfernt oder Issue geschlossen → laufenden Job stoppen und als beendet erfassen
   for (const c of containers.filter((c) => c.repo === repo && !openNumbers.has(c.issue))) {
@@ -882,7 +926,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     const flags = labelState(issue);
-    const auto = (role: Phase) => autoFor(night.a, role, issue, night.inside);
+    // Die Spec gibt immer der Mensch frei, auch bei voller Automatik
+    const auto = (role: Phase) => role !== "spec" && autoFor(night.a, role as AutoRole, issue, night.inside);
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
@@ -906,6 +951,20 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       log("plan:missing", { repo, issue: issue.number });
       continue;
     }
+    // Spec-PR gemergt = Freigabe: Pfad ins Issue schreiben (daran erkennt die Prüfung die Spec) und normal weitermachen
+    if (current === "spec_review") {
+      const pr = await findPr(repo, issue.number, "merged", "spec");
+      const path = pr && (await readSpecPr(repo, issue.number, pr.url)).path;
+      if (path) {
+        const text = `### ✅ Spec freigegeben\n\nSpec: ${path}\n\n_${onNightList(issue) ? "Die Umsetzung läuft im nächsten Nachtfenster." : "Die Factory macht jetzt weiter."}_`;
+        await comment(repo, issue.number, "spec_ok", text);
+        issue.comments.push({ author: { login: FACTORY_LOGIN }, body: `${MARK}spec_ok -->\n${text}`, createdAt: new Date().toISOString() });
+        rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
+        await setStage(repo, issue, "new");
+        current = "new";
+        log("spec:approved", { repo, issue: issue.number, spec: path });
+      }
+    }
     await syncBoard(cfg, issue.url, current);
     if (current === "done") continue;
 
@@ -916,7 +975,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     let lost = false;
     const marker = lastFactoryMarker(issue);
     const answered = humanCommentsSinceFactory(cfg, issue).length > 0;
-    if (current === "new") phase = "check";
+    if (current === "new") phase = needsSpec(issue) ? "spec" : "check";
+    else if (current === "spec") { phase = "spec"; mode = "retry"; lost = true; }                // Spec-Job verloren
+    else if (current === "spec_review") { if (answered) { phase = "spec"; mode = "answer"; } }   // Anmerkungen zur Spec
     else if (current === "checking") { phase = "check"; mode = "retry"; lost = true; }          // Prüf-Job verloren
     else if (current === "approved") phase = cfg.designPhase !== false ? "design" : "build";
     else if (current === "designing") { phase = "design"; mode = "retry"; lost = true; }       // Architektur-Job verloren
@@ -953,8 +1014,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (slots.free <= 0) continue;
     // Nachtliste: startet nur im Nachtfenster und nur, solange das Budget der Nacht reicht
     if (night.a.paused) continue;
-    if (onNightList(issue) && !night.inside) continue;
-    const autoRun = inScope(night.a, issue, night.inside);
+    // Ausnahme: Die Spec entsteht sofort, damit sie vor der Nacht freigegeben werden kann. Sie zählt nicht zum Nachtbudget.
+    if (phase !== "spec" && onNightList(issue) && !night.inside) continue;
+    // Teil-Issues eines Schritts nacheinander: erst weiter, wenn das vorige gemergt ist
+    if (current === "new" && onNightList(issue) && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
+    const autoRun = phase !== "spec" && inScope(night.a, issue, night.inside);
     if (autoRun) {
       const b = budgetLeft(night.a, night.usage, night.running);
       if (!b.ok) { if (!night.blocked) log("auto:budget", { reason: b.reason }); night.blocked = b.reason!; continue; }
@@ -980,7 +1044,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i) })));
+  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i) })));
   if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
     try {
       consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",
@@ -1032,6 +1096,7 @@ async function tick(cfg: Config) {
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
   for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
   for (const r of consoleState.nightlyIssues.keys()) if (!cfg.repos.includes(r)) consoleState.nightlyIssues.delete(r);
+  for (const r of consoleState.openIssues.keys()) if (!cfg.repos.includes(r)) consoleState.openIssues.delete(r);
   // Ein fehlerhaftes Repo darf die anderen nicht blockieren
   for (const repo of cfg.repos) {
     try { await tickRepo(cfg, repo, containers, slots, night); }

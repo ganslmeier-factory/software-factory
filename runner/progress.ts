@@ -7,10 +7,10 @@ import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { readJobFile } from "./main.ts";
 
-export type ProgressPhase = "check" | "design" | "build" | "accept";
+export type ProgressPhase = "spec" | "check" | "design" | "build" | "accept";
 
 /** Übliche Dauer in Sekunden, solange es noch keine Laufhistorie gibt */
-export const DEFAULT_SECONDS: Record<ProgressPhase, number> = { check: 6 * 60, design: 10 * 60, build: 35 * 60, accept: 10 * 60 };
+export const DEFAULT_SECONDS: Record<ProgressPhase, number> = { spec: 10 * 60, check: 6 * 60, design: 10 * 60, build: 35 * 60, accept: 10 * 60 };
 /** Ab so vielen beendeten Läufen einer Phase gilt deren Dauer als belastbar und es gibt eine Restzeit in Minuten */
 export const MIN_SAMPLES = 5;
 /** Zeitbasierte Schätzung bleibt darunter, solange die Phase läuft */
@@ -20,7 +20,7 @@ export type PhaseStat = { seconds: number; samples: number };
 
 /** Median der Dauer je Phase aus metrics.jsonl (nur Läufe mit Ergebnis, die letzten 30 je Phase). */
 export function phaseDurations(metrics: string): Record<ProgressPhase, PhaseStat> {
-  const by: Record<string, number[]> = { check: [], design: [], build: [], accept: [] };
+  const by: Record<string, number[]> = { spec: [], check: [], design: [], build: [], accept: [] };
   for (const line of metrics.split("\n")) {
     let r: any;
     try { r = JSON.parse(line); } catch { continue; }
@@ -83,7 +83,8 @@ export function estimateProgress(opts: {
   phase: ProgressPhase; mode?: string; elapsedSeconds: number; stats: Record<ProgressPhase, PhaseStat>;
   designPhase?: boolean; tasks?: Task[] | null; tasksFile?: string;
 }): JobProgress {
-  const order: ProgressPhase[] = opts.designPhase === false ? ["check", "build", "accept"] : ["check", "design", "build", "accept"];
+  // Nach der Spec wartet das Issue auf den Menschen, darum zählt sie für sich
+  const order: ProgressPhase[] = opts.phase === "spec" ? ["spec"] : opts.designPhase === false ? ["check", "build", "accept"] : ["check", "design", "build", "accept"];
   const stats = { ...opts.stats };
   // Ohne eigene Design-Phase plant der Bau-Lauf mit, die Design-Zeit steckt dann in „build“.
   const idx = Math.max(0, order.indexOf(opts.phase));
