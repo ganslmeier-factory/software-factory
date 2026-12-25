@@ -1,7 +1,7 @@
 // Tests für Automatik und Nachtbetrieb. Ausführen: node --test runner/automation.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AUTO_DEFAULTS, autoFor, automationOf, budgetLeft, inScope, nightUsage, nightWindow, onNightList } from "./automation.ts";
+import { AUTO_DEFAULTS, autoFor, automationOf, budgetLeft, inScope, mergeAllowed, nightUsage, nightWindow, onNightList } from "./automation.ts";
 
 const night = { labels: [{ name: "factory" }, { name: "Auto" }] };
 const plain = { labels: [{ name: "factory" }] };
@@ -19,6 +19,17 @@ test("Automatik: Modus auto gilt für alle Rollen, individual nur für gesetzte"
   assert.equal(autoFor(ind, "check", night, true), true);
   assert.equal(autoFor(ind, "design", night, true), false);
   assert.equal(autoFor(ind, "build", night, true), false);
+});
+
+test("Automerge: nur wenn Betrieb und Job auf Auto stehen, der Modus Automatik reicht nicht", () => {
+  const on = automationOf({ automation: { merge: "auto" } });
+  assert.equal(mergeAllowed(automationOf({ automation: { mode: "auto" } }), night, true, true), false, "Modus schaltet nicht mit ein");
+  assert.equal(mergeAllowed(automationOf({ automation: { merge: "approve" } }), night, true, true), false, "Betrieb hat Vorrang");
+  assert.equal(mergeAllowed(on, night, true, false), false, "Job auf Review");
+  assert.equal(mergeAllowed(on, night, true, true), true);
+  assert.equal(mergeAllowed(on, night, false, true), false, "außerhalb des Fensters");
+  assert.equal(mergeAllowed({ ...on, scope: "all" }, plain, true, true), false, "nicht auf der Nachtliste");
+  assert.equal(mergeAllowed({ ...on, paused: true }, night, true, true), false, "Not-Aus");
 });
 
 test("Automatik: Bereich, Fenster und Not-Aus", () => {

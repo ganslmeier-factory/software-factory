@@ -232,6 +232,16 @@ test("Nicht bestandene letzte Abnahme wird nicht als bestanden gezählt", async 
   assert.equal(r.metric.status, "unresolved");
 });
 
+test("Bestandene Abnahme merkt sich den geprüften Commit für Automerge, sonst nicht", async () => {
+  const verify = (ok: boolean) => JSON.stringify({ sha: "abc1234", ok, results: [{ name: "lint", exit: ok ? 0 : 1 }] });
+  const run = async (status: string, v?: string) => (await finishRun("accept", { "status.json": status, ...(v ? { "verify.json": v } : {}), "claude.jsonl": result() }, 0, undefined, { designSha: "d1", acceptedSha: "alt" })).saved;
+  assert.deepEqual(await run('{"status":"review"}', verify(true)), { designSha: "d1", acceptedSha: "abc1234" });
+  assert.deepEqual(await run('{"status":"review"}', verify(false)), { designSha: "d1" }, "Checks rot");
+  assert.deepEqual(await run('{"status":"review"}'), { designSha: "d1" }, "keine Checks");
+  assert.deepEqual(await run('{"status":"review","unresolved":true}', verify(true)), { designSha: "d1" }, "nicht bestanden");
+  assert.deepEqual(await run('{"status":"working"}', verify(true)), { designSha: "d1" }, "Rückgabe");
+});
+
 test("Zeitüberschreitung wird als Fehlschlag mit Grund erfasst", async () => {
   const r = await finishRun("build", { "status.json": '{"status":"working","step":"implementing"}' }, 137, "Zeitlimit von 90 Minuten überschritten.");
   assert.equal(r.metric.status, "failed");

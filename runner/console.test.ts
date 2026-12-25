@@ -244,8 +244,8 @@ test("Konsole: Automatik wird geprüft und mit dem Bestand zusammengeführt", ()
   assert.deepEqual(ok.config.automation, { mode: "individual", roles: { check: "auto", design: "auto" }, paused: false, window: { from: "23:00", to: "05:30" }, maxRunsPerNight: 5, maxCostPerNight: 12.5 });
   assert.equal(applyConfigUpdate(cur, { automation: { paused: true } }).config.automation.paused, true);
   assert.equal(applyConfigUpdate(cur, { automation: { window: null } }).config.automation.window, null);
-  const bad = applyConfigUpdate(cur, { automation: { mode: "yolo", roles: { merge: "auto", build: "ja" }, window: { from: "22:00", to: "22:00" }, maxRunsPerNight: 0, maxCostPerNight: "viel", paused: "ja", deploy: true } });
-  assert.equal(bad.errors.length, 8, bad.errors.join(" | "));
+  const bad = applyConfigUpdate(cur, { automation: { mode: "yolo", roles: { merge: "auto", build: "ja" }, window: { from: "22:00", to: "22:00" }, maxRunsPerNight: 0, maxCostPerNight: "viel", paused: "ja", merge: "ja", deploy: true } });
+  assert.equal(bad.errors.length, 9, bad.errors.join(" | "));
 });
 
 test("Konsole: Nachtliste zeigt Issues mit Label auto samt Plan-Schritt", async () => {

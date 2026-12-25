@@ -13,7 +13,7 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 1. Du schreibst lokal mit Claude Code die Anforderungen (`/kiro-spec`, EARS-Format nach [Kiro](https://kiro.dev/docs/specs/)), prüfst sie und pushst sie.
 2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitHub Issue mit Label `factory` an, das auf die Spec zeigt.
 3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent schreibt Design und Aufgabenplan, ein dritter arbeitet die Aufgaben ab und testet, mit Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
-4. Du prüfst den Pull Request und mergst. **Gemergt wird immer von dir.**
+4. Du prüfst den Pull Request und mergst. **Gemergt wird von dir**, außer du schaltest *Automerge* ein (siehe unten).
 
 Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest.
 
@@ -135,7 +135,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/picks.test.ts runner/activity.test.ts runner/terminal.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
+Tests für Runner und Konsole: `node --test runner/main.test.ts runner/console.test.ts runner/plan.test.ts runner/progress.test.ts runner/automation.test.ts runner/automerge.test.ts runner/picks.test.ts runner/activity.test.ts runner/terminal.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -239,12 +239,24 @@ So ist es abgeschottet: eigener Container ohne Root, ohne Docker-Socket, ohne `c
 
 Nach einem `factory-rollout` greift ein neues Terminal-Image, sobald keine Sitzung mehr offen ist oder du *Neu starten* drückst. Gespräche und Dateien liegen unter `/var/lib/software-factory/terminal/work` und bleiben. Speicher: `console.terminalMemory` (Standard `2g`), zusätzlich zu den Läufen.
 
-**Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design gibt sich selbst frei (wie `design-ok`), und nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Die Factory merged nie selbst und deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
+**Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design gibt sich selbst frei (wie `design-ok`), und nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Specs gibt der Mensch frei, die Factory deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
 
 ```json
-"automation": { "mode": "individual", "roles": { "check": "auto", "design": "approve" }, "scope": "label",
+"automation": { "mode": "individual", "roles": { "check": "auto", "design": "approve" }, "merge": "approve", "scope": "label",
   "window": { "from": "22:00", "to": "06:00" }, "maxRunsPerNight": 10, "maxCostPerNight": 25, "paused": false }
 ```
+
+**Automerge.** Standard ist die Freigabe durch dich. Die Factory mergt einen Umsetzungs-PR nur selbst, wenn zwei Schalter auf Auto stehen: *Merge* unter *Betrieb* (`automation.merge`) und der Nachtjob in der Nachtliste oder im Abarbeitungsplan (*Auto | Review*, Vorgabe *Review*). Der Schalter im Betrieb hat Vorrang. Der Modus *Automatik* schaltet den Merge nicht mit ein.
+
+| Betrieb | Nachtjob | Merge |
+|---|---|---|
+| Freigabe | Review oder Auto | du |
+| Automatik | Review | du |
+| Automatik | Auto | Factory |
+
+Dazu muss die Abnahme bestanden und `factory-verify` in der Abnahme auf genau diesem Commit grün sein, GitHub-Checks (falls vorhanden) grün, kein Konflikt, keine verlangten Änderungen im Review und kein unbeantworteter Kommentar im Issue. Ändert der PR `requirements.md`, `.kiro/steering/` oder `.github/workflows/`, oder könnte ein Merge ein Deployment auslösen (Deployments auf GitHub oder ein passender Workflow), bleibt er bei dir. Den Grund schreibt die Factory an den PR. Ein Urteil „Bitte genau prüfen“ im PR-Text hält Automerge nicht auf. Zeitfenster und Not-Aus gelten auch für den Merge, und das nächste Teil-Issue startet nur, solange Läufe- und Kostenbremse es zulassen. Grenze: Die Checks liefen auf dem Branch, nicht auf dem Ergebnis des Merges. Zwei parallel gebaute PRs, die sich inhaltlich widersprechen, ohne dass Git einen Konflikt sieht, fallen erst danach auf.
+
+Die Auswahl je Job liegt auf dem Server (`automerge.json` im Datenordner), nicht als Label auf GitHub. So kann sie kein Agent setzen. Aus dem Claude-Terminal lässt sich Automerge nicht einschalten.
 
 Das Label `auto` legt `./scripts/add-repo.sh <repo>` an (nach dem Update einmal erneut ausführen).
 
