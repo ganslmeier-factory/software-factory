@@ -178,7 +178,7 @@ let prDiff = "src/app/page.tsx\n";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = prDiff;
-    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/compare/")) out = compareFiles;
+    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/compare/")) out = String(cmd[2]).endsWith("...0001111") ? ".kiro/specs/kursanzeige/design.md\n" : compareFiles;
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
@@ -318,6 +318,15 @@ test("Umsetzung, die design.md ändert, gilt nicht als gebaut", async () => {
   assert.equal(r.metric.status, "failed");
   assert.ok(r.failedComment.includes("design.md"));
   assert.equal(r.saved.designSha, "0001111");
+});
+
+test("Umsetzung holt main herein: Designs anderer Features zählen nicht als Änderung", async () => {
+  const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
+  compareFiles = "src/app/page.tsx\n.kiro/specs/anderes/design.md\n";
+  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() },
+    0, undefined, { designSha: "0001111" });
+  compareFiles = "";
+  assert.equal(r.metric.status, "accepting");
 });
 
 test("Umsetzung ohne Änderung an design.md geht in die Abnahme und behält den Architektur-Commit", async () => {

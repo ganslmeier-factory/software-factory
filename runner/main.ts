@@ -658,8 +658,11 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   }
   if (designSha && designSha !== head) {
     try {
-      const files = (await gh(["api", `repos/${repo}/compare/${designSha}...${head}`, "--jq", ".files[].filename"])).split("\n");
-      const changed = designFilesIn(files);
+      const names = async (from: string, to: string) => designFilesIn((await gh(["api", `repos/${repo}/compare/${from}...${to}`, "--jq", ".files[].filename"])).split("\n"));
+      const later = await names(designSha, head);
+      // Holt die Umsetzung den Standard-Branch herein, kommen Designs anderer Features mit. Geschützt ist nur das eigene.
+      const own = later.length ? await names((await gh(["api", `repos/${repo}`, "--jq", ".default_branch"])).trim(), designSha) : [];
+      const changed = later.filter((f) => own.includes(f));
       if (changed.length) return `Die Umsetzung ändert \`${changed[0]}\`. design.md legt die Architektur fest; Abweichungen gehören begründet in den PR-Text, nicht in design.md.`;
     } catch {}
   }
