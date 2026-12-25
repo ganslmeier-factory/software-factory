@@ -16,21 +16,35 @@ Dateien unter `.github/workflows/` kann keine Station ändern. Jeder Token gilt 
 
 ## Einrichten
 
-1. **App anlegen.** Dieser Link füllt das Formular für `ganslmeier-factory` aus, unten auf *Create GitHub App* klicken:
+Bei jedem Schritt steht, wo er läuft: **GitHub** (Browser), **eigener Rechner** (Terminal) oder **Server** (nach `ssh benutzer@server`). Der Server braucht die Factory-Version mit App-Unterstützung, also zuerst `sudo factory-rollout`.
+
+1. **GitHub: App anlegen.** Dieser Link füllt das Formular für `ganslmeier-factory` aus, unten auf *Create GitHub App* klicken:
    [App anlegen](https://github.com/organizations/ganslmeier-factory/settings/apps/new?name=ganslmeier-factory-runner&url=https%3A%2F%2Fgithub.com%2Fganslmeier-factory%2Fsoftware-factory&public=false&webhook_active=false&contents=write&issues=write&pull_requests=write&deployments=read&checks=read&statuses=read)
    Prüfe vorher: Webhook aus, *Only on this account*. Rechte: Contents, Issues und Pull requests *Read and write*, Checks, Commit statuses und Deployments *Read-only*.
-2. **Schlüssel erzeugen.** Auf der Seite der App *Generate a private key*. Die `.pem`-Datei landet auf deinem Rechner. Notiere dir oben die *Client ID*.
-3. **App installieren.** Links *Install App*, `ganslmeier-factory` wählen, dann die Repos, in denen die Factory arbeitet, dazu `software-factory` für den Verbesserungs-Lauf.
-4. **Schlüssel auf den Server.** Per `scp` auf den Server kopieren, dann dort:
+2. **GitHub: Schlüssel erzeugen.** Auf der Seite der App *Generate a private key*. Der Browser lädt eine `.pem`-Datei herunter. Notiere dir oben die *Client ID*.
+3. **GitHub: App installieren.** Links *Install App*, `ganslmeier-factory` wählen, *Only select repositories*: jedes Repo der Organisation, das in der Konsole als Projekt steht, dazu `software-factory` für den Verbesserungs-Lauf.
+4. **Eigener Rechner: Schlüssel kopieren.** Den Namen der Datei zeigt der erste Befehl:
    ```bash
-   sudo install -m 600 -o root -g root app.pem /etc/software-factory/github-app.pem && rm app.pem
+   ls -lt ~/Downloads/*.pem
+   scp ~/Downloads/DATEINAME.pem benutzer@server:app.pem
    ```
-   Danach die Datei auch auf deinem Rechner löschen. Geht der Schlüssel verloren, erzeugst du auf der Seite der App einen neuen.
-5. **Eintragen** in `/etc/software-factory/config.json`:
-   ```json
-   "githubApp": { "clientId": "Iv…", "keyFile": "/etc/software-factory/github-app.pem" }
+5. **Server: Schlüssel ablegen.** Er muss danach mit `-rw-------` und `root root` erscheinen:
+   ```bash
+   sudo install -m 600 -o root -g root ~/app.pem /etc/software-factory/github-app.pem && rm ~/app.pem
+   sudo ls -l /etc/software-factory/github-app.pem
    ```
-6. **Neu starten:** `sudo systemctl restart software-factory`. In der Konsole steht unter *Betrieb* bei *GitHub-Login* jetzt die App. Startet der Dienst nicht, steht der Grund in `journalctl -u software-factory -n 20`.
+   Danach auf dem **eigenen Rechner** die Datei in `~/Downloads` löschen. Geht der Schlüssel verloren, erzeugst du auf der Seite der App einen neuen.
+6. **Server: App eintragen.** `CLIENT_ID` durch die Client ID aus Schritt 2 ersetzen. Der erste Befehl sichert die Config, der zweite ergänzt sie:
+   ```bash
+   sudo cp -p /etc/software-factory/config.json /etc/software-factory/config.json.vor-app
+   sudo jq '.githubApp = {clientId: "CLIENT_ID", keyFile: "/etc/software-factory/github-app.pem"}' /etc/software-factory/config.json.vor-app | sudo tee /etc/software-factory/config.json >/dev/null
+   ```
+7. **Server: neu starten und prüfen.**
+   ```bash
+   sudo systemctl restart software-factory && sleep 15
+   sudo journalctl -u software-factory --since "-1 min" --no-pager | grep -E "github-app|runner:started|rror"
+   ```
+   Richtig ist eine Zeile mit `github-app:ready`. In der Konsole steht unter *Zugänge* bei *GitHub-Login* jetzt die App. Startet der Dienst nicht, kommst du mit `sudo cp -p /etc/software-factory/config.json.vor-app /etc/software-factory/config.json` und einem Neustart zurück.
 
 Der bisherige `gh`-Login bleibt auf dem Server: für das Board, für das Claude-Terminal und für Repos außerhalb der Organisation. Kommentare der Factory von vor der Umstellung gelten weiter, begonnene Aufgaben laufen normal weiter.
 
@@ -40,11 +54,11 @@ Der bisherige `gh`-Login bleibt auf dem Server: für das Board, für das Claude-
 
 Eine private App lässt sich nur in ihrer eigenen Organisation installieren. Repos in deinem persönlichen Konto laufen deshalb über deinen Login weiter, bis sie umgezogen sind.
 
-1. In der Konsole warten, bis für das Repo nichts läuft, und den Not-Aus drücken.
-2. Auf GitHub im Repo *Settings → Danger Zone → Transfer ownership*, Ziel `ganslmeier-factory`. Issues, Pull Requests und Labels ziehen mit, alte Links leiten weiter.
-3. In den Einstellungen der App das Repo zur Installation hinzufügen. Dasselbe gilt für die Claude GitHub App, falls sie nur für ausgewählte Repos freigegeben ist.
-4. Auf dem Server:
+1. **Konsole:** warten, bis für das Repo nichts läuft, dann den Not-Aus drücken.
+2. **GitHub:** im Repo *Settings → Danger Zone → Transfer ownership*, Ziel `ganslmeier-factory`. Issues, Pull Requests und Labels ziehen mit, alte Links leiten weiter.
+3. **GitHub:** in den Einstellungen der App das Repo zur Installation hinzufügen. Dasselbe gilt für die Claude GitHub App, falls sie nur für ausgewählte Repos freigegeben ist.
+4. **Server:**
    ```bash
    cd /opt/software-factory && sudo ./scripts/move-repo.sh alter-besitzer/repo ganslmeier-factory/repo
    ```
-5. Not-Aus in der Konsole aufheben.
+5. **Konsole:** Not-Aus aufheben.
