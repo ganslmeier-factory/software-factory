@@ -4,13 +4,15 @@
 //   "automation": {
 //     "mode": "auto" | "individual",          // auto = alle Rollen ohne Rückfrage
 //     "roles": { "check": "auto", "design": "approve", ... },   // nur bei "individual"
+//     "merge": "approve" | "auto",             // Umsetzungs-PRs: Merge durch den Menschen (Vorgabe) oder Automerge, siehe automerge.ts
 //     "scope": "label" | "all",               // label = nur Issues der Nachtliste (Label "auto")
 //     "window": { "from": "22:00", "to": "06:00" } | null,     // null = rund um die Uhr
 //     "maxRunsPerNight": 10, "maxCostPerNight": 25,           // Bremsen pro Nacht (Kosten rechnerisch in USD)
 //     "paused": false                          // Not-Aus: nichts Neues starten, Laufendes abbrechen
 //   }
 //
-// Fest und nicht abschaltbar: Die Factory merged nie selbst und deployt nie. maxReworks und das Zeitlimit gelten weiter.
+// "mode": "auto" schaltet den Merge nicht mit ein, er hat immer seinen eigenen Schalter.
+// Fest und nicht abschaltbar: Specs gibt der Mensch frei, die Factory deployt nie. maxReworks und das Zeitlimit gelten weiter.
 // Ohne "automation" in der Config verhält sich die Factory wie bisher (überall Freigabe durch den Menschen).
 
 export type AutoRole = "check" | "design" | "build" | "accept";
@@ -18,6 +20,7 @@ export const AUTO_ROLES: AutoRole[] = ["check", "design", "build", "accept"];
 export type Automation = {
   mode: "auto" | "individual";
   roles: Partial<Record<AutoRole, "auto" | "approve">>;
+  merge: "auto" | "approve";
   scope: "label" | "all";
   window: { from: string; to: string } | null;
   maxRunsPerNight: number;
@@ -31,7 +34,7 @@ export const AUTO_LABEL = "auto";
 export const AUTO_RETRIES = 1;
 
 export const AUTO_DEFAULTS: Automation = {
-  mode: "individual", roles: {}, scope: "label", window: { from: "22:00", to: "06:00" },
+  mode: "individual", roles: {}, merge: "approve", scope: "label", window: { from: "22:00", to: "06:00" },
   maxRunsPerNight: 10, maxCostPerNight: 25, paused: false,
 };
 
@@ -78,6 +81,13 @@ export function autoFor(a: Automation, role: AutoRole, issue: { labels: { name: 
   if (!inScope(a, issue, insideWindow)) return false;
   return a.mode === "auto" || a.roles[role] === "auto";
 }
+
+/**
+ * Darf die Factory den Umsetzungs-PR dieses Issues selbst mergen? Der Schalter im Betrieb hat Vorrang,
+ * dazu muss der Nachtjob selbst auf Auto stehen (`job`). Not-Aus, Nachtliste und Zeitfenster gelten auch hier.
+ */
+export const mergeAllowed = (a: Automation, issue: { labels: { name: string }[] }, insideWindow: boolean, job: boolean): boolean =>
+  a.merge === "auto" && job && onNightList(issue) && inScope(a, issue, insideWindow);
 
 /** Läufe und rechnerische Kosten der Automatik seit `since`, aus metrics.jsonl (Zeilen mit auto: true) */
 export function nightUsage(metrics: string, since: Date): { runs: number; costUsd: number } {

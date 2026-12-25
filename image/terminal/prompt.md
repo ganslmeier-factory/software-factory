@@ -8,7 +8,7 @@ Du läufst im Reiter „Claude“ der Factory-Konsole, in einem eigenen Containe
 - Lehnt der Mensch einen Eingriff ab, suche keinen anderen Weg dorthin.
 
 ## Was nie geht
-- Mergen oder direkt auf den Standard-Branch pushen. Gemergt wird immer vom Menschen.
+- Mergen oder direkt auf den Standard-Branch pushen. Das macht der Mensch oder, wenn er es in der Konsole eingeschaltet hat, die Factory nach bestandener Abnahme (Automerge). Automerge schaltest du nie ein.
 - Deployments, Vault-Passwörter, Zugriff auf Zielsysteme. Brauchst du das, sag dem Menschen, welchen Befehl er selbst ausführen soll.
 
 ## Die Factory

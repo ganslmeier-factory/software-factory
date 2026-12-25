@@ -11,8 +11,9 @@ import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 import {
-  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
+  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, mergeAllowed, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
 } from "./automation.ts";
+import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { SPEC_TAG, fetchOpenIssues, waitsFor, type OpenIssue } from "./picks.ts";
 
 export type Config = {
@@ -94,7 +95,9 @@ export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
 export const factoryLogin = () => FACTORY_LOGIN;
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
-export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean };
+export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean;
+  /** Warum Automerge diesen Pull Request gerade nicht mergt */
+  mergeNote?: string };
 /** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
 export type PlanInfo = { state: "ok" | "missing" | "error"; plan?: Plan; url?: string; error?: string; checkedAt: string };
 export const consoleState = {
@@ -222,8 +225,12 @@ export function redact(text: string, secrets = repoSecrets()): string {
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
-/** designSha = Commit, mit dem die Architektur design.md festgelegt hat. Die Umsetzung darf design.md danach nicht ändern. */
-type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number };
+/**
+ * designSha = Commit, mit dem die Architektur design.md festgelegt hat. Die Umsetzung darf design.md danach nicht ändern.
+ * acceptedSha = Commit, den die Abnahme mit grünen Pflicht-Checks bestanden hat. Nur diesen Stand darf Automerge mergen.
+ * mergeHold = schon gemeldeter Grund, warum Automerge wartet (damit der Hinweis nur einmal kommt)
+ */
+type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -651,6 +658,11 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   if (!problem && c.phase === "build" && status.status === "accepting")
     problem = await checkBuild(c.repo, c.issue, dir, status.pr, cfg.designPhase !== false ? designSha : undefined);
   const ended = !problem;
+  let acceptedSha: string | undefined;
+  if (ended && c.phase === "accept" && status.status === "review" && !status.unresolved) {
+    const v = readJobJson(join(dir, "verify.json"));
+    if (v?.ok === true && Array.isArray(v.results) && v.results.length && typeof v.sha === "string") acceptedSha = v.sha;
+  }
   const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
 
   log("job:finished", {
@@ -679,7 +691,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   }) + "\n");
 
   if (ended) {
-    setState(cfg, c.repo, c.issue, designSha ? { designSha } : {});
+    setState(cfg, c.repo, c.issue, { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) });
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -903,6 +915,39 @@ export const labelState = (issue: { labels: { name: string }[] }) => {
   return { designOk: names.has(DESIGN_OK_LABEL) };
 };
 
+/**
+ * Automerge für einen Pull Request im Review. Liefert den Hinweis für die Konsole, wenn er wartet, und ob gemergt wurde.
+ * Hinweise stehen am Pull Request, nicht im Issue: Dort würde ein Factory-Kommentar eine gerade geschriebene Antwort verdecken.
+ */
+async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ merged: boolean; note?: string }> {
+  const pr = await findPr(repo, issue.number, "open");
+  if (!pr) return { merged: false };
+  const s = getState(cfg, repo, issue.number);
+  // Ein Durchlauf kann dauern (Image-Bau). Direkt vor dem Merge deshalb neu lesen: Not-Aus, Schalter, Fenster, Labels, Kommentare
+  const stillOn = async () => {
+    const a = automationOf(existsSync(CONFIG_PATH) ? loadConfig() : cfg);
+    const now: Issue = { ...issue, ...JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "labels,comments"])) };
+    return stageOf(now) === "review" && !humanCommentsSinceFactory(cfg, now).length
+      && mergeAllowed(a, now, nightWindow(new Date(), a.window).inside, isAutoMergeJob(autoMergeJobs(cfg.dataDir), repo, issue.number));
+  };
+  const r = await tryMerge(gh, repo, pr.number, s.acceptedSha, stillOn);
+  if (r.action === "wait") return { merged: false, note: r.reason };
+  const say = (text: string) => gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"], `${MARK}automerge -->\n${text}`)
+    .catch((e) => log("merge:comment-error", { repo, issue: issue.number, error: String(e) }));
+  if (r.action === "merged") {
+    log("merge:auto", { repo, issue: issue.number, pr: pr.number, sha: r.sha });
+    await say(`### 🤖 Automatisch gemergt\n\nAbnahme bestanden, Pflicht-Checks grün auf \`${r.sha.slice(0, 7)}\`. Automerge war im Betrieb und für diesen Job eingeschaltet.`);
+    return { merged: true };
+  }
+  const hold = `${r.sha}:${r.reason}`;
+  if (s.mergeHold !== hold) {
+    setState(cfg, repo, issue.number, { ...s, mergeHold: hold });
+    log("merge:hold", { repo, issue: issue.number, pr: pr.number, reason: r.reason });
+    await say(`### ✋ Automerge wartet auf dich\n\n${redact(r.reason)}\n\n_Prüf den Pull Request und merge ihn selbst, oder schreib deinen Änderungswunsch ins Issue #${issue.number}._`);
+  }
+  return { merged: false, note: r.reason };
+}
+
 /** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster und was in dieser Nacht schon verbraucht ist */
 type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string };
 
@@ -943,10 +988,13 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
+      setAutoMergeJobs(cfg.dataDir, repo, [issue.number], false);
       log("job:done", { repo, issue: issue.number });
     }
   }
 
+  const mergeJobs = autoMergeJobs(cfg.dataDir), mergeNotes = new Map<number, string>();
+  let mergedOne = false;
   for (const issue of issues) {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
@@ -1034,6 +1082,14 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       prUrl = (await findPr(repo, issue.number, "open"))?.url;
       if (prUrl) { phase = "build"; mode = "change-request"; }
     }
+    // Höchstens ein Merge je Repo und Durchlauf: Danach muss GitHub die übrigen Pull Requests neu auf Konflikte prüfen
+    else if (current === "review" && !mergedOne && mergeAllowed(night.a, issue, night.inside, isAutoMergeJob(mergeJobs, repo, issue.number))) {
+      try {
+        const m = await autoMerge(cfg, repo, issue);
+        mergedOne = m.merged;
+        if (m.note) mergeNotes.set(issue.number, m.note);
+      } catch (e) { log("merge:error", { repo, issue: issue.number, error: String(e).slice(0, 300) }); }
+    }
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
@@ -1069,7 +1125,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i) })));
+  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), mergeNote: mergeNotes.get(i.number) })));
   if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
     try {
       consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",

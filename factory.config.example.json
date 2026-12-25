@@ -32,6 +32,7 @@
   "automation": {
     "mode": "individual",
     "roles": {},
+    "merge": "approve",
     "scope": "label",
     "window": { "from": "22:00", "to": "06:00" },
     "maxRunsPerNight": 10,

@@ -15,6 +15,7 @@ import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
 import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf, onNightList } from "./automation.ts";
+import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs } from "./automerge.ts";
 import { SPEC_TAG, setPick, stepIssues, stepPick, waitsFor, type OpenIssue } from "./picks.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import { controlToken, socketRequest, terminalApi, vendorFile, websocket } from "./terminal.ts";
@@ -87,7 +88,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
     if (typeof u !== "object" || u === null || Array.isArray(u)) errors.push("Automatik: ungültig");
     else {
       const a: Record<string, any> = { ...(next.automation ?? {}) };
-      const allowed = new Set(["mode", "roles", "scope", "window", "maxRunsPerNight", "maxCostPerNight", "paused"]);
+      const allowed = new Set(["mode", "roles", "merge", "scope", "window", "maxRunsPerNight", "maxCostPerNight", "paused"]);
       for (const k of Object.keys(u)) if (!allowed.has(k)) errors.push(`Automatik: Feld ${k} unbekannt`);
       if ("mode" in u) { if (["auto", "individual"].includes(u.mode)) a.mode = u.mode; else errors.push("Automatik: Modus auto oder individual"); }
       if ("roles" in u) {
@@ -101,6 +102,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
           }
         }
       }
+      if ("merge" in u) { if (["auto", "approve"].includes(u.merge)) a.merge = u.merge; else errors.push("Merge: auto oder approve"); }
       if ("scope" in u) { if (["label", "all"].includes(u.scope)) a.scope = u.scope; else errors.push("Automatik gilt für: label oder all"); }
       if ("window" in u) {
         const w = u.window;
@@ -235,7 +237,7 @@ const stageName = (i: ConsoleIssue) => i.stage === "new" && i.needsSpec ? "Spec 
  * Plan eines Repos für die Konsole: Phasen mit Fortschritt, je Schritt Link aufs Issue und, solange die Factory
  * das Issue bearbeitet, dessen aktueller Status. Der Status aus PLAN.md bleibt maßgeblich für fertig/offen.
  */
-export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>, open?: OpenIssue[]) {
+export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>, open?: OpenIssue[], mergeJobs = new Set<string>()) {
   const repoUrl = `https://github.com/${repo}`;
   if (!info || info.state !== "ok" || !info.plan) {
     return { repo, repoUrl, state: info?.state ?? "error", error: info?.error ?? "", planUrl: "", title: "", phases: [], current: null, done: 0, total: 0 };
@@ -249,8 +251,10 @@ export function projectView(repo: string, info: PlanInfo | undefined, issues: Co
       const busy = refs.some((n) => running.has(`${repo}#${n}`));
       // Für die Automatik freigegeben: ein verknüpftes, offenes Factory-Issue trägt das Label "auto"
       const auto = s.status !== "done" && refs.some((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto));
+      // Merge-Auswahl für die Nachtjobs dieses Schritts: Auto nur, wenn alle auf Auto stehen
+      const jobs = s.status === "done" ? [] : refs.filter((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto && i.stage !== "done"));
       return {
-        ...s, auto, pick: stepPick(plan, s, open, (n) => running.has(`${repo}#${n}`)), refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
+        ...s, auto, mergeJobs: jobs, mergeAuto: jobs.length > 0 && jobs.every((n) => isAutoMergeJob(mergeJobs, repo, n)), pick: stepPick(plan, s, open, (n) => running.has(`${repo}#${n}`)), refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
         live: busy ? "Läuft" : live ? stageName(live) : "",
         liveHuman: !!live && HUMAN.has(live.stage),
       };
@@ -264,7 +268,7 @@ export function projectView(repo: string, info: PlanInfo | undefined, issues: Co
 // ---------- Nachtliste ----------
 
 /** Issues mit Label "auto" je Repo, mit dem Plan-Schritt, der in PLAN.md auf sie verweist */
-export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>, open = new Map<string, OpenIssue[]>(), label = "factory") {
+export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>, open = new Map<string, OpenIssue[]>(), label = "factory", mergeJobs = new Set<string>()) {
   return issues.filter((i) => i.auto).map((i) => {
     const plan = plans.get(i.repo)?.plan, others = open.get(i.repo);
     const step = plan?.phases.flatMap((p) => p.steps).find((s) => stepIssues(plan, s, others).includes(i.number));
@@ -276,6 +280,7 @@ export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, 
       now: i.stage === "spec" || (i.stage === "new" && !!i.needsSpec),
       waitsFor: i.stage === "new" ? waitsFor(plan, i.number, others, label) ?? null : null,
       step: step ? { id: step.id, text: step.text } : null,
+      mergeAuto: isAutoMergeJob(mergeJobs, i.repo, i.number), mergeNote: i.mergeNote ?? "",
     };
   });
 }
@@ -375,6 +380,7 @@ async function state(cfg: Config) {
   const busy = new Set(jobs.map((j) => `${j.repo}#${j.issue}`));
   const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
   const durations = phaseDurations(metrics);
+  const mergeJobs = autoMergeJobs(cfg.dataDir);
   return {
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
@@ -401,8 +407,8 @@ async function state(cfg: Config) {
       .map((i) => ({ ...i, stageName: stageName(i), human: HUMAN.has(i.stage) })),
     repos: cfg.repos,
     automation: { ...automationOf(cfg), night: consoleState.night, label: AUTO_LABEL },
-    nightList: nightList(issues, consoleState.plans, busy, consoleState.openIssues, cfg.label),
-    projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy, consoleState.openIssues.get(r))),
+    nightList: nightList(issues, consoleState.plans, busy, consoleState.openIssues, cfg.label, mergeJobs),
+    projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy, consoleState.openIssues.get(r), mergeJobs)),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
     stats: weekStats(metrics),
@@ -437,12 +443,29 @@ async function pickStep(cfg: Config, body: any): Promise<{ status: number; data:
       const known = before.find((b) => b.number === i.number);
       return { repo, number: i.number, title: i.title, url: i.url, stage, auto: onNightList(i), needsSpec: known ? known.needsSpec : i.body.includes(SPEC_TAG) };
     }).sort((a, b) => a.number - b.number));
+    // Von der Nachtliste genommen: Beim nächsten Haken gilt wieder manuelles Review
+    setAutoMergeJobs(cfg.dataDir, repo, r.open.filter((i) => !onNightList(i)).map((i) => i.number), false);
     console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick", repo, step, on }));
     return { status: 200, data: { ok: true, message: r.message } };
   } catch (e) {
     console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick-error", repo, step, error: String(e).slice(0, 300) }));
     return { status: 502, data: { errors: [`GitHub hat die Änderung nicht angenommen: ${redact(String(e)).slice(0, 200)}`] } };
   }
+}
+
+/** Merge-Auswahl für Nachtjobs: Auto oder manuelles Review. Wirkt nur, wenn auch der Merge im Betrieb auf Automatik steht. */
+function chooseMerge(cfg: Config, body: any): { status: number; data: unknown } {
+  const { repo, issues, auto } = body ?? {};
+  if (typeof repo !== "string" || !cfg.repos.includes(repo) || typeof auto !== "boolean"
+    || !Array.isArray(issues) || !issues.length || issues.length > 50 || !issues.every((n) => Number.isInteger(n) && n > 0)) return { status: 400, data: { errors: ["Ungültige Auswahl"] } };
+  const known = consoleState.issues.get(repo) ?? [];
+  const missing = issues.find((n) => !known.some((i) => i.number === n && i.auto));
+  if (missing) return { status: 409, data: { errors: [`#${missing} steht nicht auf der Nachtliste`] } };
+  setAutoMergeJobs(cfg.dataDir, repo, issues, auto);
+  console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:merge-choice", repo, issues, auto }));
+  const names = issues.map((n) => `#${n}`).join(", "), on = automationOf(cfg).merge === "auto";
+  return { status: 200, data: { ok: true, message: !auto ? `${names}: manuelles Review, du mergst selbst.`
+    : on ? `${names}: Auto, wird nach bestandener Abnahme gemergt.` : `${names}: Auto gemerkt. Im Reiter Betrieb steht der Merge aber auf Freigabe, deshalb bleibt es beim manuellen Review.` } };
 }
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), {
@@ -535,10 +558,19 @@ function handle(path: string) {
       try { update = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
       const raw = JSON.parse(readFileSync(path, "utf8"));
       const { config, errors } = applyConfigUpdate(raw, update);
+      // Im Claude-Terminal ist Mergen immer gesperrt, also auch das Einschalten von Automerge
+      if (viaTerminal && update?.automation?.merge === "auto") errors.push("Automerge schaltet nur der Mensch in der Konsole ein");
       if (errors.length) return json({ errors }, 400);
       writeConfig(path, config);
       console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:config", fields: Object.keys(update), ...(viaTerminal ? { via: "terminal" } : {}) }));
       return json({ ok: true, config: publicConfig(config) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/plan/merge") {
+      if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
+      let body: unknown;
+      try { body = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
+      const { status, data } = chooseMerge(cfg, body);
+      return json(data, status);
     }
     if (req.method === "POST" && url.pathname === "/api/plan/pick") {
       if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
@@ -642,6 +674,7 @@ ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wr
 .seg label:has(input:checked){border:2px solid var(--border-strong);background:var(--bg-elevated)}.seg b{color:var(--fg1)}.seg span{display:block;font-size:13px;color:var(--fg3);margin-left:24px}
 .tg{display:inline-flex;border:1px solid var(--border-2);border-radius:var(--radius-pill);overflow:hidden;font-size:13px;white-space:nowrap}.tg label{padding:4px 12px;color:var(--fg3);cursor:pointer}
 .tg input{position:absolute;opacity:0;pointer-events:none}.tg label:has(input:checked){background:var(--accent);color:var(--accent-fg);font-weight:600}.tg label:has(input:focus-visible){outline:2px solid var(--focus)}
+.tg.sm{font-size:12px}.tg.sm label{padding:2px 8px}
 .tg.off{opacity:.6}.tg.off label{cursor:default}
 .btn.stop{background:none;color:var(--signal);border-color:var(--signal)}.btn.stop.on{background:var(--signal);color:#fff}
 .banner{border:1px solid var(--signal);color:var(--signal);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:16px;font-weight:600}
@@ -674,12 +707,14 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
     <div class="tile"><div class="l">Abnahme bestanden</div><div class="v" id="k-acc">–</div><div class="s" id="k-dur"></div></div>
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
-  <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><div id="night-banner"></div><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
-  <p class="hint" id="night-sum"></p>
-  <p class="hint">Auswählen kannst du unten im Abarbeitungsplan: Haken setzen oder entfernen. Auf der Liste steht jedes Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>.</p></div>
+  <div id="night-banner"></div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><p class="msg" id="m-plan" role="status" style="margin:0 0 8px"></p><div id="projects"><p class="empty">Lade …</p></div>
-  <p class="hint">Haken = die Factory arbeitet den Schritt nachts ab. Hat er noch kein Issue, schreibt sie zuerst die Spec als Pull Request, und du gibst sie mit dem Merge frei. Mehrere Issues eines Schritts laufen nacheinander, jeweils nach deinem Merge. Grau = gerade nichts auszuwählen: läuft schon, wartet auf dein Review, ist blockiert, oder alle Issues sind geschlossen.</p>
+  <p class="hint">Haken = die Factory arbeitet den Schritt nachts ab. Hat er noch kein Issue, schreibt sie zuerst die Spec als Pull Request, und du gibst sie mit dem Merge frei. Mehrere Issues eines Schritts laufen nacheinander, jeweils nach dem Merge des vorigen. <b>Review</b> = du mergst selbst, <b>Auto</b> = die Factory mergt nach bestandener Abnahme, sofern im Reiter Betrieb auch der Merge auf Automatik steht. Grau = gerade nichts auszuwählen: läuft schon, wartet auf dein Review, ist blockiert, oder alle Issues sind geschlossen.</p>
   <p class="hint">Quelle ist <span class="mono">PLAN.md</span> im jeweiligen Repo. ✓ fertig · ● in Arbeit · ○ offen · ! blockiert · ☾ Automatik = für die automatische Umsetzung freigegeben (Issue mit Label <span class="mono">auto</span>). Bearbeitet die Factory gerade ein verknüpftes Issue, steht sein Status daneben.</p></div>
+  <div class="card" id="c-night"><p class="eyebrow">Nachtliste</p><p class="msg" id="m-night" role="status" style="margin:0 0 8px"></p><table><thead><tr><th>Projekt</th><th>Plan-Schritt</th><th>Issue</th><th>Merge</th><th>Stand</th></tr></thead><tbody id="t-night"></tbody></table>
+  <p class="hint" id="night-sum"></p>
+  <p class="hint" id="night-merge"></p>
+  <p class="hint">Auswählen kannst du oben im Abarbeitungsplan: Haken setzen oder entfernen. Auf der Liste steht jedes Issue mit den Labels <span class="mono">factory</span> und <span class="mono">auto</span>.</p></div>
   <div class="card"><p class="eyebrow">Läuft gerade</p><table><thead><tr><th>Issue</th><th>Phase</th><th>Fortschritt</th><th>Modell</th><th>Seit</th></tr></thead><tbody id="t-run"></tbody></table></div>
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
   <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
@@ -707,7 +742,7 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
     </div>
     <div id="term"></div>
     <div class="keys" id="c-keys"><button class="btn small" data-k="esc">Esc</button><button class="btn small" data-k="tab">Tab</button><button class="btn small" data-k="stab">⇧ Tab</button><button class="btn small" data-k="up">↑</button><button class="btn small" data-k="down">↓</button><button class="btn small" data-k="int">Strg+C</button><button class="btn small" data-k="enter">Enter</button></div>
-    <p class="hint">Der Autopilot gilt nur für Claude in diesem Terminal. Wie selbstständig die Factory nachts arbeitet, stellst du unter Betrieb mit „Automatik“ ein. Mergen bleibt immer bei dir. Mit der Maus markierter Text ist kopiert.</p>
+    <p class="hint">Der Autopilot gilt nur für Claude in diesem Terminal. Wie selbstständig die Factory nachts arbeitet, stellst du unter Betrieb mit „Automatik“ ein. Claude mergt hier nie, auch nicht bei eingeschaltetem Automerge. Mit der Maus markierter Text ist kopiert.</p>
   </div>
 </section>
 <section id="rollen" hidden>
@@ -728,7 +763,7 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
     <p class="eyebrow">Freigaben · Automatik</p>
     <div id="auto-banner"></div>
     <div class="seg" role="radiogroup" aria-label="Freigaben">
-      <label><input type="radio" name="a-mode" value="auto"> <b>Automatik</b><span>macht alles ohne Rückfrage, innerhalb der festen Grenzen unten</span></label>
+      <label><input type="radio" name="a-mode" value="auto"> <b>Automatik</b><span>macht alles ohne Rückfrage, innerhalb der festen Grenzen unten; den Merge stellst du in der Tabelle extra ein</span></label>
       <label><input type="radio" name="a-mode" value="individual"> <b>Individuell pro Rolle</b><span>je Rolle Automatik oder Freigabe durch dich</span></label>
     </div>
     <table style="margin-top:16px"><thead><tr><th>Rolle</th><th>Wo die Factory sonst anhält</th><th>Einstellung</th></tr></thead><tbody id="t-auto"></tbody></table>
@@ -741,7 +776,7 @@ main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:1
       <div><label class="f" for="a-cost">Kostenbremse pro Nacht ($, rechnerisch)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint">Danach startet nichts Neues, Laufendes wird fertig.</p></div>
     </div>
     <p class="hint" id="auto-night" style="margin-top:16px"></p>
-    <p class="hint">🔒 Fest, nicht abschaltbar: Die Factory merged nie selbst und deployt nie, kein Zugriff auf Vault oder Produktion. Rückgaben aus der Abnahme und Zeitlimit gelten weiter. Nach einem Fehlschlag startet die Automatik höchstens einen neuen Versuch.</p>
+    <p class="hint">🔒 Fest, nicht abschaltbar: Specs gibst immer du frei. Die Factory deployt nie, auch nicht über einen Merge, und hat keinen Zugriff auf Vault oder Produktion. Rückgaben aus der Abnahme und Zeitlimit gelten weiter. Nach einem Fehlschlag startet die Automatik höchstens einen neuen Versuch.</p>
     <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
   </div>
   <div class="card grid2">
@@ -834,6 +869,7 @@ async function loadState(){
       +(p&&p.enabled?'<label class="tx" for="'+esc(pid)+'" title="'+esc(p.hint)+'">'+esc(x.text)+'</label>':'<span class="tx"'+(p?' title="'+esc(p.hint)+'"':'')+'>'+esc(x.text)+'</span>')
       +(x.live?'<span class="pill"><span class="dot '+(x.liveHuman?"you":"run")+'"></span>'+esc(x.live)+'</span>':'')
       +(x.auto?'<span class="pill auto" title="Für die automatische Umsetzung freigegeben (Label auto, Nachtliste)">☾ Automatik</span>':'')
+      +((x.mergeJobs||[]).length?'<span class="muted" style="font-size:13px">Merge</span>'+mergeToggle("pl",r.repo,x.mergeJobs,x.mergeAuto,s.automation.merge==="auto"):'')
       +(x.refs||[]).map((r)=>'<a class="ref mono" href="'+esc(r.url)+'" target="_blank" rel="noopener">#'+r.number+'</a>').join(" ")+'</li>';};
     const phase=(r,p)=>{const key=r.repo+"|"+p.title,open=firstLoad?p.current:openProj.has(key);
       return '<details class="fold phase" data-key="'+esc(key)+'"'+(open?" open":"")+'><summary><span class="eyebrow">'+esc(p.title||"Schritte")+(p.current?" · aktuell":"")+'</span><span class="muted">'+p.done+' von '+p.total+' fertig</span></summary>'
@@ -859,6 +895,18 @@ const AROLES=[["check","Prüfung","Rückfrage bei unklarer Spec, Fehlschlag","tr
   ["design","Design","Design-Review (Label design-ok), Fehlschlag","gibt das Design selbst frei"],
   ["build","Umsetzung","Rückfrage, Fehlschlag","Annahmen statt Rückfrage"],
   ["accept","Abnahme","Rückfrage, Fehlschlag","Annahmen statt Rückfrage, Rückgaben-Grenze bleibt"]];
+const MERGING=new Map();
+function mergeToggle(where,repo,nums,auto,allowed){const key=repo+"#"+nums.join(","),busy=MERGING.get(key),on=busy===undefined?auto:busy,name="mg-"+where+"-"+key;
+  const opt=(v,t)=>'<label><input type="radio" name="'+esc(name)+'" value="'+(v?1:0)+'" data-merge="'+esc(nums.join(","))+'" data-repo="'+esc(repo)+'"'+(on===v?" checked":"")+(busy===undefined?"":" disabled")+'>'+t+'</label>';
+  return '<span class="tg sm" role="radiogroup" aria-label="Merge für #'+esc(nums.join(", #"))+'" title="'+(on&&!allowed?"Steht auf Auto, aber im Reiter Betrieb ist der Merge auf Freigabe. Das hat Vorrang.":on?"Die Factory mergt nach bestandener Abnahme selbst":"Du prüfst und mergst selbst")+'">'+opt(true,"Auto")+opt(false,"Review")+'</span>'
+    +(on&&!allowed?' <span class="warn" style="font-size:13px;white-space:nowrap">Betrieb: Freigabe</span>':'');}
+document.addEventListener("change",async(ev)=>{const c=ev.target;if(!c.dataset||!c.dataset.merge)return;
+  const repo=c.dataset.repo,key=repo+"#"+c.dataset.merge,auto=c.value==="1",m=$("#m-plan"),n=$("#m-night");
+  const say=(cls,t)=>{for(const x of [m,n]){x.className="msg "+cls;x.textContent="";}const x=c.name.startsWith("mg-nl-")?n:m;x.textContent=t;};
+  MERGING.set(key,auto);say("","Speichere …");
+  try{const d=await api("/api/plan/merge",{method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify({repo,issues:c.dataset.merge.split(",").map(Number),auto})});say("ok",d.message);}
+  catch(e){say("err",e.message);}
+  MERGING.delete(key);loadState();});
 function nightSummary(a){const n=a.night||{};if(!n.start)return "Noch kein Durchlauf seit dem Start.";
   const win=a.window?(n.inside?"Nachtfenster offen":"Nachtfenster zu, öffnet um "+a.window.from):"Rund um die Uhr";
   return win+" · "+(a.window?(n.inside?"diese Nacht":"letzte Nacht"):"letzte 24 Stunden")+": "+n.runs+" von "+a.maxRunsPerNight+" Läufen"+(n.running?" (+"+n.running+" laufend)":"")+" · "+(n.costUsd||0).toFixed(2)+" $ von "+a.maxCostPerNight+" $"+(n.blocked?" · <span class=warn>"+esc(n.blocked)+"</span>":"");}
@@ -867,11 +915,13 @@ function renderNight(s){const a=s.automation;if(!a)return;
   $("#night-banner").innerHTML=ban;$("#auto-banner").innerHTML=ban;
   $("#night-sum").innerHTML=nightSummary(a);$("#auto-night").innerHTML=nightSummary(a);
   const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
+  $("#night-merge").innerHTML=a.merge==="auto"?"Merge im Betrieb: <b>Automatik</b>. Jobs auf Auto mergt die Factory selbst, alle anderen du.":"Merge im Betrieb: <b>Freigabe</b>. Das hat Vorrang, du mergst alles selbst, auch Jobs auf Auto.";
   const list=s.nightList||[];
   $("#t-night").innerHTML=list.length?list.map((i)=>'<tr><td>'+esc(i.repo.split("/")[1])+'</td><td>'+(i.step?'<strong style="color:var(--fg1)">'+esc(i.step.id)+'</strong> '+esc(i.step.id?i.step.text.replace(i.step.id,"").trim():i.step.text)+(i.title!==i.step.text?'<div class="muted">'+esc(i.title)+'</div>':''):'<span class="muted">'+esc(i.title)+'</span>')+'</td>'
     +'<td><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a></td>'
+    +'<td>'+mergeToggle("nl",i.repo,[i.number],i.mergeAuto,a.merge==="auto")+(i.mergeNote&&i.mergeAuto&&a.merge==="auto"?'<div class="warn" style="font-size:13px">Wartet: '+esc(i.mergeNote.replace(/\x60/g,""))+'</div>':'')+'</td>'
     +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(i.waitsFor?"Wartet auf Merge von #"+i.waitsFor:!i.running&&!i.human&&!i.now&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
-    :'<tr><td class="empty" colspan="4">Nichts auf der Nachtliste.</td></tr>';}
+    :'<tr><td class="empty" colspan="5">Nichts auf der Nachtliste.</td></tr>';}
 let CFG=null,CHOICES=[],ALIASES=[];
 function modelName(v){return (CHOICES.concat(ALIASES).find((m)=>m.value===v)||{label:v}).label;}
 function modelSelect(id,value,allowDefault){
@@ -890,7 +940,7 @@ async function loadConfig(){
   document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.checked=r.value===A.mode);
   $("#t-auto").innerHTML=AROLES.map(([k,n,stop,auto])=>{const v=(A.roles||{})[k]==="auto"?"auto":"approve";
     return '<tr><td><strong style="color:var(--fg1)">'+n+'</strong></td><td class="muted">'+stop+'</td><td><span class="tg" data-role="'+k+'"><label><input type="radio" name="ar-'+k+'" value="auto"'+(v==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="ar-'+k+'" value="approve"'+(v==="approve"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">'+auto+', 1 neuer Versuch nach Fehlschlag</span></td></tr>';}).join("")
-    +'<tr><td><strong style="color:var(--fg1)">Merge</strong></td><td class="muted">PR wartet im Review</td><td><span class="tg off"><label><input type="radio" disabled checked>Freigabe durch dich</label></span> <span class="muted" style="font-size:13px">fest</span></td></tr>';
+    +'<tr><td><strong style="color:var(--fg1)">Merge</strong></td><td class="muted">PR wartet im Review</td><td><span class="tg" id="a-merge"><label><input type="radio" name="a-merge" value="auto"'+(A.merge==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="a-merge" value="approve"'+(A.merge!=="auto"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">Automatik mergt nur Nachtjobs, die in der Nachtliste auch auf Auto stehen, nach bestandener Abnahme, mit grünen Checks und ohne Konflikt. Freigabe hat immer Vorrang.</span></td></tr>';
   $("#a-scope").value=A.scope;$("#a-win").value=A.window?"night":"always";$("#a-from").value=(A.window||{}).from||"22:00";$("#a-to").value=(A.window||{}).to||"06:00";
   $("#a-runs").value=A.maxRunsPerNight;$("#a-cost").value=A.maxCostPerNight;syncAuto();
   $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;
@@ -918,9 +968,9 @@ document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.addEventListene
 $("#a-win").addEventListener("change",syncAuto);
 $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode"]:checked')?.value||"individual",roles={};
   if(mode==="individual")for(const [k] of AROLES)roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";
-  const automation={mode,scope:$("#a-scope").value,window:$("#a-win").value==="night"?{from:$("#a-from").value,to:$("#a-to").value}:null,maxRunsPerNight:+$("#a-runs").value,maxCostPerNight:+$("#a-cost").value};
+  const automation={mode,merge:$('input[name="a-merge"]:checked')?.value||"approve",scope:$("#a-scope").value,window:$("#a-win").value==="night"?{from:$("#a-from").value,to:$("#a-to").value}:null,maxRunsPerNight:+$("#a-runs").value,maxCostPerNight:+$("#a-cost").value};
   if(mode==="individual")automation.roles=roles;
-  save({automation},$("#m-auto"),ev.currentTarget);});
+  save({automation},$("#m-auto"),ev.currentTarget).then(loadState);});
 $("#a-stop").addEventListener("click",async(ev)=>{await save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget);loadState();});
 let TERM=null,FIT=null,WS=null;
 const post=(path,body)=>api(path,{method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify(body||{})});

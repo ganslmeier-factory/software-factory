@@ -53,6 +53,10 @@ test("Terminal: Autopilot schaltet nur die Person um, das Steuer-Token nicht", a
   assert.equal((await h(new Request("http://x/api/config", { headers: bearer }))).status, 401);
   assert.equal((await h(new Request("http://x/", { headers: bearer }))).status, 401);
   assert.equal((await h(post("/api/config", { automation: { paused: true } }, bearer))).status, 200);
+  assert.equal((await h(post("/api/config", { automation: { merge: "auto" } }, bearer))).status, 400, "Automerge nur durch die Person");
+  assert.equal((await h(post("/api/config", { automation: { merge: "approve" } }, bearer))).status, 200);
+  assert.equal((await h(post("/api/plan/merge", { repo: "a/b", issues: [1], auto: true }, bearer))).status, 401);
+  assert.equal((await h(post("/api/config", { automation: { merge: "auto" } }))).status, 200);
   assert.equal((await h(post("/api/config", { console: { terminalPassword: "x" } }, bearer))).status, 400);
 });
 
