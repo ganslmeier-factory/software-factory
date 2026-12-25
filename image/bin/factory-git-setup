@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Richtet git für GitHub ein: Anmeldung über gh und Autor der Commits.
+# Als GitHub App liefert der Runner den Autor mit, sonst gilt der Nutzer hinter GH_TOKEN.
+set -euo pipefail
+if [ -r /run/gh/token ]; then
+  # Nicht "gh auth setup-git": Das trägt den Pfad des echten gh ein, und der kennt den erneuerten Token nicht
+  git config --global credential.https://github.com.helper '!/usr/local/bin/gh auth git-credential'
+  git config --global user.name "$FACTORY_GIT_NAME"
+  git config --global user.email "$FACTORY_GIT_EMAIL"
+else
+  gh auth setup-git >/dev/null
+  LOGIN=$(gh api user --jq .login); ID=$(gh api user --jq .id)
+  git config --global user.name "$LOGIN (Software Factory)"
+  git config --global user.email "${ID}+${LOGIN}@users.noreply.github.com"
+fi

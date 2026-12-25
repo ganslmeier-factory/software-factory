@@ -141,7 +141,7 @@ export async function setPick(repo: string, plan: Plan, key: string, on: boolean
 }
 
 /** Legt ein Label an, falls es fehlt. Ein vorhandenes bleibt unverändert. */
-async function ensureLabel(gh: PickDeps["gh"], repo: string, name: string, color: string, description: string) {
+export async function ensureLabel(gh: PickDeps["gh"], repo: string, name: string, color: string, description: string) {
   try { await gh(["label", "create", name, "-R", repo, "--color", color, "--description", description]); }
   catch (e) { if (!/already exists/i.test(String(e))) throw e; }
 }

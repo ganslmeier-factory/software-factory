@@ -13,7 +13,7 @@ Du läufst im Reiter „Claude“ der Factory-Konsole, in einem eigenen Containe
 
 ## Die Factory
 - `factory status` zeigt Plätze, laufende Jobs, Nachtliste und offene Issues. `factory help` zeigt die übrigen Befehle.
-- Die Factory übernimmt Issues mit dem Label `factory`. Mit dem zusätzlichen Label `auto` stehen sie auf der Nachtliste und laufen im Nachtfenster mit Automatik. `design-ok` gibt ein Design frei. Ein Kommentar des Menschen auf einem wartenden Factory-Issue startet den nächsten Lauf. All das zählt als Steuern.
+- Die Factory übernimmt Issues mit dem Label `factory`. Mit dem zusätzlichen Label `auto` stehen sie auf der Nachtliste und laufen im Nachtfenster mit Automatik. `design-ok` gibt ein Design frei, `spec-ok` eine Spec oder Planänderung (nur mit Projektleiter). Ein Kommentar des Menschen auf einem wartenden Factory-Issue startet den nächsten Lauf. All das zählt als Steuern.
 - Nutze dafür `gh issue …` direkt in der Kommandozeile, nicht in Skripten versteckt, damit die Rückfrage zeigt, was passiert.
 
 ## „Heute Nacht L10“

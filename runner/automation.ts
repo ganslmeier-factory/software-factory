@@ -8,11 +8,15 @@
 //     "scope": "label" | "all",               // label = nur Issues der Nachtliste (Label "auto")
 //     "window": { "from": "22:00", "to": "06:00" } | null,     // null = rund um die Uhr
 //     "maxRunsPerNight": 10, "maxCostPerNight": 25,           // Bremsen pro Nacht (Kosten rechnerisch in USD)
-//     "paused": false                          // Not-Aus: nichts Neues starten, Laufendes abbrechen
+//     "paused": false,                         // Not-Aus: nichts Neues starten, Laufendes abbrechen
+//     "leadRepos": ["besitzer/repo"],          // hier arbeitet ein Projektleiter, siehe lead.ts
+//     "mergeRepos": ["besitzer/repo"]          // neue Nachtjobs stehen hier von selbst auf Automerge
 //   }
 //
 // "mode": "auto" schaltet den Merge nicht mit ein, er hat immer seinen eigenen Schalter.
-// Fest und nicht abschaltbar: Specs gibt der Mensch frei, die Factory deployt nie. maxReworks und das Zeitlimit gelten weiter.
+// Fest und nicht abschaltbar: Specs gibt der Mensch oder sein Projektleiter frei, die Factory deployt nie.
+// Auch bei voller Automatik wartet ein Design auf "design-ok", wenn die Spec "Design-Freigabe: ja" verlangt.
+// maxReworks und das Zeitlimit gelten weiter.
 // Ohne "automation" in der Config verhält sich die Factory wie bisher (überall Freigabe durch den Menschen).
 
 export type AutoRole = "check" | "design" | "build" | "accept";
@@ -26,6 +30,8 @@ export type Automation = {
   maxRunsPerNight: number;
   maxCostPerNight: number;
   paused: boolean;
+  leadRepos: string[];
+  mergeRepos: string[];
 };
 
 /** Label, mit dem ein Issue auf die Nachtliste kommt */
@@ -35,7 +41,7 @@ export const AUTO_RETRIES = 1;
 
 export const AUTO_DEFAULTS: Automation = {
   mode: "individual", roles: {}, merge: "approve", scope: "label", window: { from: "22:00", to: "06:00" },
-  maxRunsPerNight: 10, maxCostPerNight: 25, paused: false,
+  maxRunsPerNight: 10, maxCostPerNight: 25, paused: false, leadRepos: [], mergeRepos: [],
 };
 
 /** Wirksame Einstellungen: fehlende Felder aus den Vorgaben */
@@ -47,6 +53,9 @@ export function automationOf(cfg: { automation?: Partial<Automation> }): Automat
     window: a.window === undefined ? AUTO_DEFAULTS.window : a.window,
   };
 }
+
+/** Steht das Repo in dieser Liste? GitHub unterscheidet Groß- und Kleinschreibung nicht. */
+export const listed = (repos: string[] | undefined, repo: string) => (repos ?? []).some((r) => r.toLowerCase() === repo.toLowerCase());
 
 export const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const minutes = (t: string) => { const m = t.match(TIME_RE)!; return Number(m[1]) * 60 + Number(m[2]); };

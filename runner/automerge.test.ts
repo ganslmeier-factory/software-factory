@@ -18,9 +18,14 @@ test("Auswahl je Job: Vorgabe manuell, kaputte Datei zählt als manuell", () => 
   setAutoMergeJobs(dir, "O/r", [7, 8], true);
   assert.equal(isAutoMergeJob(autoMergeJobs(dir), "o/R", 7), true);
   setAutoMergeJobs(dir, "o/r", [7], false);
-  assert.deepEqual([...autoMergeJobs(dir)], ["o/r#8"]);
+  assert.deepEqual([...autoMergeJobs(dir)].sort(), ["!o/r#7", "o/r#8"]);
+  // Vorgabe des Projekts gilt für Jobs ohne eigene Auswahl
+  const on = (n: number, repo = "o/r") => isAutoMergeJob(autoMergeJobs(dir, ["O/R"]), repo, n);
+  assert.deepEqual([on(7), on(8), on(9), on(9, "o/x")], [false, true, true, false]);
+  setAutoMergeJobs(dir, "o/r", [7], null);
+  assert.equal(on(7), true, "vergessene Auswahl: wieder die Vorgabe");
   writeFileSync(join(dir, "automerge.json"), "{kaputt");
-  assert.equal(autoMergeJobs(dir).size, 0);
+  assert.equal(isAutoMergeJob(autoMergeJobs(dir, ["o/r"]), "o/r", 9), false);
 });
 
 test("Entscheidung: nur der abgenommene Stand ohne Konflikt und mit grünen Checks", () => {
