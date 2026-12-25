@@ -32,6 +32,7 @@ Ziel: eine `requirements.md`, die der Mensch in wenigen Minuten lesen und freige
 
 1. Lies das Issue und alle Kommentare, den Schritt in `PLAN.md`, den dort verlinkten Detailplan der Phase, übergeordnete Anforderungen (z. B. `REQUIREMENTS.md`), `.kiro/steering/`, die vorhandenen Specs unter `.kiro/specs/` und den betroffenen Code.
 2. Gibt es für den Schritt schon eine Spec auf dem Standard-Branch, oder ist er im Wesentlichen Handarbeit des Menschen (Geräte, Zugänge, Abnahme vor Ort), dann schreibe nichts und stelle eine Rückfrage (`question`) mit Optionen. Bei einer vorhandenen Spec ist eine Option: dieses Issue schließen und die vorhandene Spec mit `/to-factory` übergeben. Dasselbe gilt, wenn eine Grundsatzentscheidung fehlt, ohne die die Spec geraten wäre.
+   Regeln im Ziel-Repo wie „`requirements.md` ändert nur der Mensch" sind dagegen kein Grund für eine Rückfrage: Der Mensch hat diesen Entwurf mit seinem Haken angefordert, und gültig wird er erst durch seinen Merge. Vorhandene Specs, `.kiro/steering/`, `REQUIREMENTS.md`, Detailpläne und ADRs bleiben unverändert.
 3. Schreibe `.kiro/specs/<feature>/requirements.md` (kebab-case) nach der Vorlage `/factory/workflows/kiro/templates/requirements.md`, mit den EARS-Mustern aus der Workflow-Beschreibung:
    - Jedes Kriterium ist nummeriert, prüfbar und beschreibt eine Reaktion. Kein Wie.
    - Halte dich an den Umfang des Plan-Schritts. Was naheliegt, aber nicht dazugehört, steht unter „Nicht enthalten".
