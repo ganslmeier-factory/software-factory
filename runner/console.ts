@@ -16,6 +16,7 @@ import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
 import { AUTO_LABEL, AUTO_ROLES, TIME_RE, automationOf } from "./automation.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
+import { controlToken, socketRequest, terminalApi, vendorFile, websocket } from "./terminal.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
@@ -140,6 +141,7 @@ export function publicConfig(c: Record<string, any>) {
   if (out.console?.password) out.console.password = "***";
   if (out.console?.statusToken) out.console.statusToken = "***";
   if (out.console?.activityToken) out.console.activityToken = "***";
+  if (out.console?.terminalPassword) out.console.terminalPassword = "***";
   return out;
 }
 
@@ -399,6 +401,7 @@ async function state(cfg: Config) {
       github: factoryLogin() || "unbekannt",
       preview: cfg.preview ? "an" : "aus",
       activity: cfg.console?.activityToken ? "an" : "aus",
+      terminal: cfg.console?.terminalPassword ? "an" : "aus",
     },
   };
 }
@@ -464,7 +467,11 @@ function handle(path: string) {
       writeActivities(cfg.dataDir, list);
       return json({ ok: true });
     }
-    if (!authorized(req.headers.get("authorization"), cfg.console?.password ?? "")) {
+    // Der Befehl `factory` im Claude-Terminal darf mit eigenem Token genau zwei Dinge: Status lesen, Einstellungen ändern.
+    // Ob Claude vorher fragen muss, entscheidet der Autopilot (image/terminal/guard.py).
+    const viaTerminal = ((req.method === "GET" && url.pathname === "/api/state") || (req.method === "POST" && url.pathname === "/api/config"))
+      && !!cfg.console?.terminalPassword && tokenAuthorized(req.headers.get("authorization"), controlToken(cfg));
+    if (!viaTerminal && !authorized(req.headers.get("authorization"), cfg.console?.password ?? "")) {
       return new Response("Anmeldung erforderlich", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="Factory-Konsole", charset="UTF-8"' } });
     }
     if (req.method === "GET" && url.pathname === "/") {
@@ -474,6 +481,9 @@ function handle(path: string) {
         "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer",
       } });
     }
+    if (url.pathname === "/api/terminal" || url.pathname.startsWith("/api/terminal/")) return terminalApi(cfg, req, url.pathname);
+    const vendor = req.method === "GET" && url.pathname.startsWith("/vendor/") ? vendorFile(url.pathname) : null;
+    if (vendor) return vendor;
     if (req.method === "GET" && url.pathname === "/api/state") return json(await state(cfg));
     if (req.method === "GET" && url.pathname === "/api/config") {
       const raw = JSON.parse(readFileSync(path, "utf8"));
@@ -488,7 +498,7 @@ function handle(path: string) {
       const { config, errors } = applyConfigUpdate(raw, update);
       if (errors.length) return json({ errors }, 400);
       writeConfig(path, config);
-      console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:config", fields: Object.keys(update) }));
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:config", fields: Object.keys(update), ...(viaTerminal ? { via: "terminal" } : {}) }));
       return json({ ok: true, config: publicConfig(config) });
     }
     return new Response("Nicht gefunden", { status: 404 });
@@ -498,7 +508,16 @@ function handle(path: string) {
 export function startConsole(path = CONFIG_PATH) {
   const cfg = loadConfig(path);
   const port = cfg.console?.port ?? 8088;
-  Bun.serve({ port, hostname: "0.0.0.0", fetch: handler(path) });
+  const http = handler(path);
+  Bun.serve({
+    port, hostname: "0.0.0.0", websocket,
+    fetch(req: Request, server: any) {
+      if (new URL(req.url).pathname !== "/api/terminal/ws") return http(req);
+      const data = socketRequest(loadConfig(path), req);
+      if (data instanceof Response) return data;
+      return server.upgrade(req, { data }) ? undefined : new Response("WebSocket erwartet", { status: 426 });
+    },
+  });
   console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:started", port }));
 }
 
@@ -541,7 +560,7 @@ a{color:var(--fg1);text-underline-offset:3px}
 .bar{height:3px;background:var(--bg-sunken);overflow:hidden;border-radius:2px}.bar i{display:block;height:100%;background:var(--cyber-gelb)}
 label.f{display:block;font-size:13px;font-weight:600;color:var(--fg1);margin-bottom:4px}
 .hint{font-size:13px;color:var(--fg3);margin:4px 0 0}
-select,input[type=text],input[type=number]{font:inherit;color:var(--fg1);background:var(--bg);border:1px solid var(--border-2);border-radius:var(--radius-md);padding:8px 10px;min-width:160px}
+select,input[type=text],input[type=password],input[type=number]{font:inherit;color:var(--fg1);background:var(--bg);border:1px solid var(--border-2);border-radius:var(--radius-md);padding:8px 10px;min-width:160px}
 select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
 .btn{font:inherit;font-weight:600;border-radius:var(--radius-md);padding:10px 20px;cursor:pointer;border:1px solid var(--accent);background:var(--accent);color:var(--accent-fg);transition:transform .08s ease-out,background .15s ease-out}
@@ -578,12 +597,22 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
 .btn.stop{background:none;color:var(--signal);border-color:var(--signal)}.btn.stop.on{background:var(--signal);color:#fff}
 .banner{border:1px solid var(--signal);color:var(--signal);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:16px;font-weight:600}
 .times{display:flex;gap:8px;align-items:center;margin-top:8px}.times input{min-width:0;width:110px}
-@media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}}
+main:has(#claude:not([hidden])){max-width:none;padding-top:16px;padding-bottom:16px}
+.cbar{display:flex;flex-wrap:wrap;align-items:center;gap:12px 24px;margin-bottom:12px}.cbar .sp{flex:1}
+.switch{display:inline-flex;align-items:center;gap:10px;font-weight:600;color:var(--fg1);cursor:pointer}
+.switch input{appearance:none;position:relative;width:44px;height:24px;margin:0;border-radius:var(--radius-pill);background:var(--border-2);cursor:pointer;transition:background .15s ease-out}
+.switch input::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s ease-out}
+.switch input:checked{background:var(--cyber-gelb)}.switch input:checked::after{transform:translateX(20px);background:#0A1949}
+.btn.small{padding:6px 14px;font-size:13px;background:none;color:var(--fg1);border-color:var(--border-2)}.btn.small:hover{background:var(--surface-2)}
+#term{height:calc(100dvh - 330px);min-height:320px;background:#07103A;border-radius:var(--radius-md);padding:12px;overflow:hidden}#term.auto{box-shadow:0 0 0 2px var(--cyber-gelb)}
+.keys{display:none;flex-wrap:wrap;gap:8px;margin-top:8px}@media (pointer:coarse){.keys{display:flex}}
+@media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}nav{overflow-x:auto}}
 </style></head>
 <body>
 <header><div class="brand"><img src="/logo.png" alt="" width="56" height="56"><div><p class="eyebrow">ORRYX · Software Factory</p><h1>Konsole</h1></div></div><div class="stamp" id="stamp">Lade …</div></header>
 <nav role="tablist">
 <button role="tab" aria-selected="true" data-tab="uebersicht">Übersicht</button>
+<button role="tab" aria-selected="false" data-tab="claude">Claude</button>
 <button role="tab" aria-selected="false" data-tab="rollen">Rollen</button>
 <button role="tab" aria-selected="false" data-tab="betrieb">Betrieb</button>
 <button role="tab" aria-selected="false" data-tab="zugaenge">Zugänge</button>
@@ -608,6 +637,28 @@ ul.plan .done .tx{color:var(--fg3)}ul.plan .doing .tx{font-weight:600;color:var(
   <div class="card"><p class="eyebrow">Wartet</p><table><tbody id="t-wait"></tbody></table></div>
   <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
   <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
+</section>
+<section id="claude" hidden>
+  <div class="card" id="c-off" hidden><h2>Claude-Terminal einrichten</h2><p>Einmal auf dem Factory-Server ausführen: <span class="mono">sudo ./scripts/terminal-password.sh</span> (im Ordner <span class="mono">/opt/software-factory</span>).</p>
+  <p class="hint">Das Skript legt ein eigenes Passwort für das Terminal an und zeigt es. Danach diesen Reiter neu öffnen.</p></div>
+  <form class="card" id="c-login" hidden><h2>Terminal entsperren</h2>
+    <label class="f" for="c-pw">Terminal-Passwort</label><input type="password" id="c-pw" autocomplete="current-password">
+    <div class="actions"><button class="btn">Entsperren</button><span class="msg" id="m-login" role="status"></span></div>
+    <p class="hint">Eigenes Passwort, nicht das der Konsole. Gilt 12 Stunden in diesem Browser.</p></form>
+  <div id="c-on" hidden>
+    <div class="cbar">
+      <select id="c-repo" aria-label="Projekt"></select>
+      <label class="switch"><input type="checkbox" role="switch" id="c-auto"> Autopilot</label>
+      <span class="muted" id="c-hint"></span><span class="sp"></span>
+      <span class="msg" id="m-term" role="status"></span>
+      <button class="btn small" id="c-again" hidden>Verbinden</button>
+      <button class="btn small" id="c-restart">Neu starten</button>
+      <button class="btn small" id="c-out">Sperren</button>
+    </div>
+    <div id="term"></div>
+    <div class="keys" id="c-keys"><button class="btn small" data-k="esc">Esc</button><button class="btn small" data-k="tab">Tab</button><button class="btn small" data-k="stab">⇧ Tab</button><button class="btn small" data-k="up">↑</button><button class="btn small" data-k="down">↓</button><button class="btn small" data-k="int">Strg+C</button><button class="btn small" data-k="enter">Enter</button></div>
+    <p class="hint">Der Autopilot gilt nur für Claude in diesem Terminal. Wie selbstständig die Factory nachts arbeitet, stellst du unter Betrieb mit „Automatik“ ein. Mergen bleibt immer bei dir. Mit der Maus markierter Text ist kopiert.</p>
+  </div>
 </section>
 <section id="rollen" hidden>
   <div class="card">
@@ -680,6 +731,7 @@ const link=(i)=>i.url?'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'
 document.querySelectorAll("nav button").forEach((b)=>b.addEventListener("click",()=>{
   document.querySelectorAll("nav button").forEach((x)=>x.setAttribute("aria-selected",String(x===b)));
   document.querySelectorAll("main section").forEach((s)=>s.hidden=s.id!==b.dataset.tab);
+  if(b.dataset.tab==="claude")openClaude();
 }));
 async function api(path,opts){const r=await fetch(path,opts);const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error((d.errors||[r.statusText]).join(" · "));return d;}
 async function loadState(){
@@ -738,7 +790,7 @@ async function loadState(){
         +'<a class="muted" href="'+esc(r.planUrl)+'" target="_blank" rel="noopener">PLAN.md</a></summary>'
         +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
-    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
+    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity],["Claude-Terminal",s.access.terminal]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
     $("#stamp").innerHTML=(s.lastError?'<span style="color:var(--signal)">Letzter Durchlauf mit Fehler</span><br>':'')+(age==null?"Runner startet …":"Letzter Durchlauf vor "+(age<90?age+" s":Math.round(age/60)+" min"));
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}
@@ -810,6 +862,70 @@ $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode
   if(mode==="individual")automation.roles=roles;
   save({automation},$("#m-auto"),ev.currentTarget);});
 $("#a-stop").addEventListener("click",async(ev)=>{await save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget);loadState();});
+let TERM=null,FIT=null,WS=null;
+const post=(path,body)=>api(path,{method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify(body||{})});
+const termMsg=(t,err)=>{const m=$("#m-term");m.className="msg"+(err?" err":"");m.textContent=t;};
+function showAutopilot(on){$("#c-auto").checked=on;$("#term").classList.toggle("auto",on);
+  $("#c-hint").textContent=on?"An: Claude steuert die Factory ohne Rückfrage":"Aus: Claude fragt vor jedem Eingriff in die Factory";}
+async function openClaude(){
+  let s;try{s=await api("/api/terminal");}catch(e){termMsg(e.message,true);return;}
+  $("#c-off").hidden=s.enabled;$("#c-login").hidden=!s.enabled||s.loggedIn;$("#c-on").hidden=!s.loggedIn;
+  if(!s.enabled)return;
+  if(!s.loggedIn){$("#c-pw").focus();return;}
+  showAutopilot(s.autopilot);
+  const sel=$("#c-repo"),keep=sel.value||localStorage.getItem("claude-repo")||s.open[0];
+  sel.innerHTML=s.repos.map((r)=>'<option value="'+esc(r)+'">'+esc(r.split("/")[1])+(s.open.includes(r)?" · offen":"")+'</option>').join("");
+  if(s.repos.includes(keep))sel.value=keep;
+  if(s.outdated)termMsg("Neue Version bereit, sie greift nach „Neu starten“.");
+  if(!s.repos.length){termMsg("Kein Projekt angebunden.",true);return;}
+  try{await loadTerm();}catch(e){termMsg("Terminal ließ sich nicht laden.",true);return;}
+  if(!WS)connect();else FIT.fit();
+  TERM.focus();
+}
+const script=(src)=>new Promise((ok,no)=>{const e=document.createElement("script");e.src=src;e.onload=ok;e.onerror=no;document.head.append(e);});
+async function loadTerm(){
+  if(TERM)return;
+  const css=document.createElement("link");css.rel="stylesheet";css.href="/vendor/xterm.css";document.head.append(css);
+  await script("/vendor/xterm.js");await script("/vendor/addon-fit.js");await script("/vendor/addon-web-links.js");
+  TERM=new Terminal({fontFamily:getComputedStyle(document.body).getPropertyValue("--font-mono"),fontSize:14,scrollback:0,macOptionClickForcesSelection:true,
+    theme:{background:"#07103A",foreground:"#E0E6F4",cursor:"#FFC700",selectionBackground:"#3A4F9A"}});
+  FIT=new FitAddon.FitAddon();TERM.loadAddon(FIT);
+  TERM.loadAddon(new WebLinksAddon.WebLinksAddon((ev,uri)=>window.open(uri,"_blank","noopener")));
+  TERM.open($("#term"));FIT.fit();
+  TERM.onData((d)=>send({t:"in",d}));
+  TERM.onResize(({cols,rows})=>send({t:"size",cols,rows}));
+  // tmux meldet markierten Text per OSC 52. Ohne HTTPS gibt es navigator.clipboard nicht, darum der Weg über ein Textfeld.
+  TERM.parser.registerOscHandler(52,(data)=>{const b=data.slice(data.indexOf(";")+1);if(!b||b==="?")return true;
+    let text;try{text=new TextDecoder().decode(Uint8Array.from(atob(b),(c)=>c.charCodeAt(0)));}catch{return true;}
+    const t=document.createElement("textarea");t.value=text;t.style.cssText="position:fixed;opacity:0";document.body.append(t);t.select();
+    if(document.execCommand("copy")){termMsg("Kopiert");setTimeout(()=>{if($("#m-term").textContent==="Kopiert")termMsg("");},1500);}
+    t.remove();TERM.focus();return true;});
+  new ResizeObserver(()=>{if(!$("#claude").hidden)FIT.fit();}).observe($("#term"));
+}
+function send(m){if(WS&&WS.readyState===1)WS.send(JSON.stringify(m));}
+function connect(){
+  const repo=$("#c-repo").value,old=WS;WS=null;if(old)old.close();
+  localStorage.setItem("claude-repo",repo);TERM.reset();$("#c-again").hidden=true;termMsg("Verbinde …");
+  const ws=WS=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/api/terminal/ws?"+new URLSearchParams({repo,cols:TERM.cols,rows:TERM.rows}));
+  ws.binaryType="arraybuffer";
+  ws.onopen=()=>{if(WS===ws){termMsg("");send({t:"size",cols:TERM.cols,rows:TERM.rows});}};
+  ws.onmessage=(ev)=>{if(WS===ws)TERM.write(new Uint8Array(ev.data));};
+  ws.onclose=(ev)=>{if(WS!==ws)return;WS=null;$("#c-again").hidden=false;
+    termMsg(ev.reason||"Verbindung getrennt, die Sitzung läuft weiter.",ev.code!==1000);};
+}
+$("#c-login").addEventListener("submit",async(ev)=>{ev.preventDefault();const m=$("#m-login");
+  try{await post("/api/terminal/login",{password:$("#c-pw").value});m.textContent="";$("#c-pw").value="";await openClaude();}
+  catch(e){m.className="msg err";m.textContent=e.message;$("#c-pw").select();}});
+$("#c-repo").addEventListener("change",()=>{connect();TERM.focus();});
+$("#c-again").addEventListener("click",async()=>{await openClaude();});
+$("#c-auto").addEventListener("change",async(ev)=>{const on=ev.currentTarget.checked;
+  try{await post("/api/terminal/autopilot",{on});showAutopilot(on);}catch(e){showAutopilot(!on);termMsg(e.message,true);}if(TERM)TERM.focus();});
+$("#c-restart").addEventListener("click",async()=>{if(!confirm("Terminal neu starten? Das beendet, was Claude gerade tut, in allen Projekten. Gespräche und Dateien bleiben."))return;
+  const old=WS;WS=null;if(old)old.close();termMsg("Starte neu …");
+  try{await post("/api/terminal/restart");await openClaude();}catch(e){termMsg(e.message,true);}});
+$("#c-out").addEventListener("click",async()=>{const old=WS;WS=null;if(old)old.close();if(TERM)TERM.reset();await post("/api/terminal/logout").catch(()=>{});openClaude();});
+const KEYS={esc:"\\x1b",tab:"\\t",stab:"\\x1b[Z",up:"\\x1b[A",down:"\\x1b[B",int:"\\x03",enter:"\\r"};
+$("#c-keys").addEventListener("click",(ev)=>{const k=KEYS[ev.target.dataset.k];if(k){send({t:"in",d:k});TERM.focus();}});
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
 </script>

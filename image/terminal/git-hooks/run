@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Steht für alle Git-Hooks: sperrt den Push auf den Standard-Branch und ruft danach den Hook des Repos auf.
+set -uo pipefail
+HOOK="$(basename "$0")"
+INPUT=""
+if [ "$HOOK" = pre-push ]; then
+  INPUT="$(cat)"
+  DEFAULT="$(git symbolic-ref --short "refs/remotes/$1/HEAD" 2>/dev/null | sed "s#^$1/##")"
+  while read -r _ _ target _; do
+    case "$target" in
+      refs/heads/main|refs/heads/master|"refs/heads/${DEFAULT:-main}")
+        echo "Gesperrt: kein direkter Push auf ${target#refs/heads/}. Bitte einen Branch und einen Pull Request nutzen, gemergt wird vom Menschen." >&2
+        exit 1;;
+    esac
+  done <<< "$INPUT"
+fi
+# --local liest an der Umgebungsvariable vorbei, die diesen Ordner setzt
+OWN="$(git config --local core.hooksPath || echo "$(git rev-parse --git-common-dir)/hooks")"
+[ -x "$OWN/$HOOK" ] || exit 0
+if [ "$HOOK" = pre-push ]; then printf '%s\n' "$INPUT" | "$OWN/$HOOK" "$@"; else exec "$OWN/$HOOK" "$@"; fi
