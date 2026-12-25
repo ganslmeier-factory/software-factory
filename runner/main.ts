@@ -639,6 +639,18 @@ async function checkDesign(repo: string, issue: number, reportedSha?: string): P
 /** Hat die Umsetzung seit dem Architektur-Commit eine design.md geändert? */
 export const designFilesIn = (files: string[]) => files.map((f) => f.trim()).filter((f) => /^\.kiro\/specs\/[^/]+\/design\.md$/.test(f));
 
+/**
+ * design.md-Dateien, die der Bau selbst geändert hat. `sinceDesign` = Dateien zwischen Architektur-Commit und Branch-Stand,
+ * `inPr` = Dateien im Pull Request. Was nur in `sinceDesign` steht, kam mit dem Standard-Branch herein (Merge im Bau) und
+ * stammt aus einem anderen Vorhaben. Gelöschte Dateien (Vorsatz "removed ") zählen immer: Eine gelöschte eigene design.md
+ * fehlt im Pull Request. Ohne lesbaren Pull Request (null) zählt alles, lieber einmal zu streng.
+ */
+export function changedDesignFiles(sinceDesign: string[], inPr: string[] | null): string[] {
+  const own = inPr && new Set(designFilesIn(inPr));
+  const removed = sinceDesign.filter((f) => f.startsWith("removed ")).map((f) => f.slice("removed ".length));
+  return [...designFilesIn(removed), ...designFilesIn(sinceDesign).filter((f) => !own || own.has(f))];
+}
+
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
 async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string, designSha?: string): Promise<string | null> {
   const verify = readJobJson(join(dir, "verify.json"));
@@ -649,17 +661,18 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   try { head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch {}
   if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
+  let prFiles: string[] | null = null;
   if (prUrl) {
     try {
-      const files = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
-      const spec = files.find((f) => /^\.kiro\/(specs\/[^/]+\/requirements|steering\/[^/]+)\.md$/.test(f.trim()));
+      prFiles = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
+      const spec = prFiles.find((f) => /^\.kiro\/(specs\/[^/]+\/requirements|steering\/[^/]+)\.md$/.test(f.trim()));
       if (spec) return `Der Pull Request ändert die Spec \`${spec.trim()}\`. Die Spec ist der Vertrag und darf nur vom Menschen geändert werden.`;
     } catch {}
   }
   if (designSha && designSha !== head) {
     try {
-      const files = (await gh(["api", `repos/${repo}/compare/${designSha}...${head}`, "--jq", ".files[].filename"])).split("\n");
-      const changed = designFilesIn(files);
+      const files = (await gh(["api", `repos/${repo}/compare/${designSha}...${head}`, "--jq", '.files[] | (if .status == "removed" then "removed " else "" end) + .filename'])).split("\n");
+      const changed = changedDesignFiles(files, prFiles);
       if (changed.length) return `Die Umsetzung ändert \`${changed[0]}\`. design.md legt die Architektur fest; Abweichungen gehören begründet in den PR-Text, nicht in design.md.`;
     } catch {}
   }
