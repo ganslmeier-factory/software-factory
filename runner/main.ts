@@ -49,9 +49,8 @@ export type Config = {
   designGate?: "spec" | "always" | "never";
   /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
    *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>).
-   *  activityToken: nur Melden an /api/activity (siehe activity.ts).
-   *  terminalPassword: schaltet den Reiter „Claude“ frei und schützt ihn zusätzlich (siehe terminal.ts). */
-  console?: { port?: number; password: string; statusToken?: string; activityToken?: string; terminalPassword?: string; terminalMemory?: string };
+   *  activityToken: nur Melden an /api/activity (siehe activity.ts). */
+  console?: { port?: number; password: string; statusToken?: string; activityToken?: string };
   /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
   automation?: Partial<Automation>;
   /** Als GitHub App arbeiten statt mit dem gh-Login des Servers (siehe ghapp.ts und docs/github-app.md) */
@@ -92,7 +91,6 @@ const LEGACY: Record<string, string> = {
   verifying: "working", pr: "review", waiting: "question",
 };
 let CONTAINER_UID = 1001; // Nutzer im Job-Image, wird beim Start aus dem Image gelesen
-export const containerUid = () => CONTAINER_UID;
 /** GitHub-Login, unter dem die Factory kommentiert. Nur Marker dieses Logins zählen als Factory-Zustand. */
 let FACTORY_LOGIN = "";
 export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };

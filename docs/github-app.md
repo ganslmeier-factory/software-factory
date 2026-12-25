@@ -46,7 +46,7 @@ Bei jedem Schritt steht, wo er läuft: **GitHub** (Browser), **eigener Rechner**
    ```
    Richtig ist eine Zeile mit `github-app:ready`. In der Konsole steht unter *Zugänge* bei *GitHub-Login* jetzt die App. Startet der Dienst nicht, kommst du mit `sudo cp -p /etc/software-factory/config.json.vor-app /etc/software-factory/config.json` und einem Neustart zurück.
 
-Der bisherige `gh`-Login bleibt auf dem Server: für das Board, für das Claude-Terminal und für Repos außerhalb der Organisation. Kommentare der Factory von vor der Umstellung gelten weiter, begonnene Aufgaben laufen normal weiter.
+Der bisherige `gh`-Login bleibt auf dem Server: für das Board und für Repos außerhalb der Organisation. Kommentare der Factory von vor der Umstellung gelten weiter, begonnene Aufgaben laufen normal weiter.
 
 **Zurück:** `githubApp` aus der Config nehmen und den Dienst neu starten. Wartet ein Issue gerade auf dich, danach prüfen, ob die Factory es noch richtig einordnet, denn die Kommentare der App erkennt sie dann nicht mehr als eigene.
 

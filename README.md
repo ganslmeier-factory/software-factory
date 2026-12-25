@@ -136,7 +136,7 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Die Agents arbeiten mit deinem GitHub-Login. Als GitHub App bekommt die Factory einen eigenen Namen und jede Station nur ihre Rechte: [docs/github-app.md](docs/github-app.md).
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für Runner und Konsole: `node --test runner/*.test.ts scripts/*.test.ts` (Node 22.6+, ohne GitHub und Docker). Befehlsprüfung des Claude-Terminals: `python3 image/terminal/guard_test.py`.
+Tests für Runner und Konsole: `node --test runner/*.test.ts scripts/*.test.ts` (Node 22.6+, ohne GitHub und Docker).
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
@@ -222,24 +222,6 @@ factory-activity check                                     # Adresse und Token p
 
 Ist die Factory nicht erreichbar, läuft die Arbeit unverändert weiter. Bleibt ein Lauf fünf Minuten still (nach `start` zwei Stunden), steht dort „Keine Meldung“. Eigene Werkzeuge melden direkt per `POST /api/activity` mit `Authorization: Bearer <activityToken>` und JSON: `id` (selbst gewählt, 8 bis 64 Zeichen), `project`, `title`, dazu optional `step`, `state` (`running`, `ok`, `failed`, `cancelled`), `summary`, `ttlSeconds`. Die Konsole spricht HTTP ohne Verschlüsselung, also nur im eigenen Netz oder über VPN nutzen.
 
-**Claude-Terminal.** Der Reiter *Claude* der Konsole ist ein echtes Terminal mit Claude Code auf dem Factory-Server, je Projekt eine Sitzung. Sie läuft weiter, wenn du den Tab schließt oder die Factory aktualisierst.
-
-1. Einschalten: `sudo ./scripts/terminal-password.sh` legt ein eigenes Passwort an (`console.terminalPassword`) und zeigt es. `--neu` erzeugt ein neues, `--aus` schaltet das Terminal ab.
-2. Reiter *Claude* öffnen und entsperren. Beim ersten Mal baut der Server ein Image, das dauert ein bis zwei Minuten.
-
-Der Schalter **Autopilot** regelt, ob Claude dort die Factory ohne Rückfrage steuern darf. Er hat nichts mit *Automatik* (Nachtbetrieb der Factory) zu tun.
-
-| | Autopilot aus (Standard) | Autopilot an |
-|---|---|---|
-| Code ändern, Tests, Branch pushen, Issue oder PR anlegen | frei | frei |
-| Factory steuern: Labels `factory`, `auto`, `design-ok`, Issue bearbeiten, kommentieren oder schließen, `factory pause`, `resume`, `set` | Rückfrage | frei |
-| Andere schreibende GitHub-Zugriffe, etwa Repo löschen, Secrets, Token | Rückfrage | Rückfrage |
-| Mergen, Push auf den Standard-Branch | gesperrt | gesperrt |
-
-So ist es abgeschottet: eigener Container ohne Root, ohne Docker-Socket, ohne `config.json` und ohne Vault-Passwort. Den Autopilot liest er aus einer schreibgeschützten Datei. Der Befehl `factory` im Terminal nutzt ein eigenes Token, das nur Status und Einstellungen öffnet. Grenzen: Der Container hat dasselbe GitHub-Login wie die Job-Container. Die Regeln prüfen den Befehlstext und fangen übliche Wege und Versehen ab, sie sind keine Sandbox gegen ein Skript, das GitHub selbst anspricht. Die Konsole spricht HTTP, also nur im eigenen Netz oder über VPN nutzen.
-
-Nach einem `factory-rollout` greift ein neues Terminal-Image, sobald keine Sitzung mehr offen ist oder du *Neu starten* drückst. Gespräche und Dateien liegen unter `/var/lib/software-factory/terminal/work` und bleiben. Speicher: `console.terminalMemory` (Standard `2g`), zusätzlich zu den Läufen.
-
 **Automatik und Nachtbetrieb.** In der Konsole unter *Betrieb* schaltest du zwischen *Automatik* (alle Rollen ohne Rückfrage) und *Individuell pro Rolle* (Prüfung, Design, Umsetzung, Abnahme je Automatik oder Freigabe). Eine Rolle mit Automatik stellt keine Rückfrage, sondern trifft Annahmen und schreibt sie unter „Annahmen“ in ihren Bericht. Das Design läuft ohne Halt weiter, außer die Spec verlangt `Design-Freigabe: ja`: Dann wartet es auch bei voller Automatik auf `design-ok`. Nach einem Fehlschlag startet die Factory einmal von selbst neu. Gilt standardmäßig nur für Issues mit dem Label `auto` (Nachtliste), die nur im Nachtfenster starten. Bremsen: Läufe und rechnerische Kosten pro Nacht. Der Not-Aus bricht laufende Agent-Läufe ab und startet nichts Neues. Fest: Specs gibst du oder dein Projektleiter frei, die Factory deployt nie; `maxReworks` und das Zeitlimit gelten weiter. Ohne `automation` in der Config hält die Factory wie bisher überall an.
 
 ```json
@@ -257,7 +239,7 @@ Nach einem `factory-rollout` greift ein neues Terminal-Image, sobald keine Sitzu
 
 Dazu muss die Abnahme bestanden und `factory-verify` in der Abnahme auf genau diesem Commit grün sein, GitHub-Checks (falls vorhanden) grün, kein Konflikt, keine verlangten Änderungen im Review und kein unbeantworteter Kommentar im Issue. Ändert der PR `requirements.md`, `.kiro/steering/` oder `.github/workflows/`, oder könnte ein Merge ein Deployment auslösen (Deployments auf GitHub oder ein passender Workflow), bleibt er bei dir. Den Grund schreibt die Factory an den PR. Ein Urteil „Bitte genau prüfen“ im PR-Text hält Automerge nicht auf. Zeitfenster und Not-Aus gelten auch für den Merge, und das nächste Teil-Issue startet nur, solange Läufe- und Kostenbremse es zulassen. Grenze: Die Checks liefen auf dem Branch, nicht auf dem Ergebnis des Merges. Zwei parallel gebaute PRs, die sich inhaltlich widersprechen, ohne dass Git einen Konflikt sieht, fallen erst danach auf.
 
-Die Auswahl je Job liegt auf dem Server (`automerge.json` im Datenordner), nicht als Label auf GitHub. So kann sie kein Agent setzen. Aus dem Claude-Terminal lässt sich Automerge nicht einschalten.
+Die Auswahl je Job liegt auf dem Server (`automerge.json` im Datenordner), nicht als Label auf GitHub. So kann sie kein Agent setzen.
 
 Unter *Betrieb* lässt sich je Projekt einstellen, dass neue Nachtjobs von selbst auf *Auto* stehen (`automation.mergeRepos`). Ein Job, den du auf *Review* stellst, bleibt bei dir.
 
