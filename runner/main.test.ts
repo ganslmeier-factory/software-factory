@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, lstat
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  buildPrompt, caddyConfig, designFilesIn, humanCommentsSinceFactory, labelState, lastFactoryMarker, modelFor, readJobFile, redact, repoEnvArgs, repoEnvFile, repoSecrets,
+  buildPrompt, caddyConfig, changedDesignFiles, designFilesIn, humanCommentsSinceFactory, labelState, lastFactoryMarker, modelFor, readJobFile, redact, repoEnvArgs, repoEnvFile, repoSecrets,
   reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
@@ -178,7 +178,7 @@ let prDiff = "src/app/page.tsx\n";
     if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
     if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
     if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = prDiff;
-    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/compare/")) out = String(cmd[2]).endsWith("...0001111") ? ".kiro/specs/kursanzeige/design.md\n" : compareFiles;
+    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/compare/")) out = compareFiles;
     return {
       stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
@@ -283,6 +283,20 @@ test("Nur design.md im Spec-Ordner zählt als Design-Datei", () => {
     [".kiro/specs/kursanzeige/design.md"]);
 });
 
+test("Eine design.md aus dem Standard-Branch zählt nicht als Änderung des Baus", () => {
+  const own = ".kiro/specs/eigene/design.md", other = ".kiro/specs/andere/design.md";
+  // Der Bau hat den Standard-Branch gemergt, darin die design.md eines anderen Vorhabens
+  assert.deepEqual(changedDesignFiles([other, "src/a.ts"], [own, "src/a.ts"]), []);
+  // Eigene design.md nach dem Architektur-Commit geändert: weiterhin ein Verstoß
+  assert.deepEqual(changedDesignFiles([other, own], [own, "src/a.ts"]), [own]);
+  // Fremde design.md im Bau selbst geändert: steht im Pull Request, also ein Verstoß
+  assert.deepEqual(changedDesignFiles([other], [own, other]), [other]);
+  // Eigene design.md gelöscht: fehlt im Pull Request, bleibt aber ein Verstoß
+  assert.deepEqual(changedDesignFiles([other, `removed ${own}`], ["src/a.ts"]), [own]);
+  // Pull Request nicht lesbar: streng bleiben
+  assert.deepEqual(changedDesignFiles([other], null), [other]);
+});
+
 test("Prompt der Architektur-Phase richtet sich nach dem Design-Gate", () => {
   const p = (designGate?: Config["designGate"]) => buildPrompt(cfg({ designGate }), "a/b", issue([]), "design", "new");
   assert.ok(p().includes("Design-Freigabe: ja"));
@@ -311,22 +325,13 @@ test("Architektur-Lauf darf nicht mit built enden", async () => {
 
 test("Umsetzung, die design.md ändert, gilt nicht als gebaut", async () => {
   const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
-  compareFiles = "src/app/page.tsx\n.kiro/specs/kursanzeige/design.md\n.kiro/specs/kursanzeige/tasks.md\n";
+  compareFiles = prDiff = "src/app/page.tsx\n.kiro/specs/kursanzeige/design.md\n.kiro/specs/kursanzeige/tasks.md\n";
   const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() },
     0, undefined, { designSha: "0001111" });
-  compareFiles = "";
+  compareFiles = prDiff = "";
   assert.equal(r.metric.status, "failed");
   assert.ok(r.failedComment.includes("design.md"));
   assert.equal(r.saved.designSha, "0001111");
-});
-
-test("Umsetzung holt main herein: Designs anderer Features zählen nicht als Änderung", async () => {
-  const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
-  compareFiles = "src/app/page.tsx\n.kiro/specs/anderes/design.md\n";
-  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() },
-    0, undefined, { designSha: "0001111" });
-  compareFiles = "";
-  assert.equal(r.metric.status, "accepting");
 });
 
 test("Umsetzung ohne Änderung an design.md geht in die Abnahme und behält den Architektur-Commit", async () => {
@@ -339,6 +344,16 @@ test("Umsetzung ohne Änderung an design.md geht in die Abnahme und behält den 
   assert.equal(r.saved.designSha, "0001111");
 });
 
+test("Umsetzung, die den Standard-Branch mit fremder design.md gemergt hat, geht in die Abnahme", async () => {
+  const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
+  compareFiles = "src/app/page.tsx\n.kiro/specs/andere/design.md\n";
+  prDiff = "src/app/page.tsx\n.kiro/specs/kursanzeige/design.md\n";
+  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() },
+    0, undefined, { designSha: "0001111" });
+  compareFiles = prDiff = "";
+  assert.equal(r.metric.status, "accepting");
+  assert.equal(r.failedComment, "");
+});
 
 test("Bau, der requirements.md oder Steering-Dateien ändert, gilt nicht als gebaut", async () => {
   const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
