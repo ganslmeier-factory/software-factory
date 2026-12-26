@@ -38,11 +38,12 @@ Jeder Kommentar und jede Freigabe beginnt mit `🧭 Projektleiter` und nennt den
   Kommt danach ein Commit dazu, gilt die Freigabe nicht mehr. Warum etwas liegen bleibt, schreibt die Factory an den Pull Request.
 - **Planänderung:** Eigener Pull Request, der nur `PLAN.md` ändert, freigegeben wie eine Spec. Ziel, Phasen oder gestrichene Schritte: Pull Request ohne `spec-ok`, der Mensch entscheidet.
 - **Rückfrage beantworten:** Kommentar im Issue. Er startet den nächsten Lauf.
+- **Abgelehnt wegen fehlender Vorgänger:** Steht ein Issue auf `factory:rejected`, nur weil ein Vorgänger noch nicht gemergt war, stößt du es wieder an: Sobald alle im Bericht genannten Vorgänger auf `main` sind, ein kurzer Kommentar im Issue mit den gemergten Pull Requests. Vorher prüfst du, ob nach der Ablehnung schon jemand kommentiert hat; dann nichts tun. Nennt der Bericht weitere Gründe, klärst du sie zuerst. Lehnt die Factory danach erneut ab, den neuen Grund lesen und nicht einfach noch einmal kommentieren.
 - **Falle:** Wartet ein Issue im Status `factory:review`, gilt jeder Kommentar darin als Änderungswunsch und startet einen neuen Bau. Anmerkungen gehören dann an den Pull Request.
 
 ## Rhythmus
 
-**Abends:** Status lesen, offene Rückfragen klären, Specs prüfen und freigeben, die Nachtliste für die nächste Nacht füllen. Schritte, die sich gegenseitig brauchen, nicht in dieselbe Nacht legen.
+**Abends:** Status lesen, offene Rückfragen klären, abgelehnte Issues nach dem Merge ihrer Vorgänger wieder anstoßen, Specs prüfen und freigeben, die Nachtliste für die nächste Nacht füllen. Schritte, die sich gegenseitig brauchen, nicht in dieselbe Nacht legen.
 
 **Morgens:** Ergebnisse, Fehlschläge und die *Annahmen* der Stationen in den Berichten prüfen. Stimmt eine Annahme nicht, korrigierst du sie. Danach ein Bericht an den Menschen, höchstens fünf Zeilen: was fertig wurde, was hängt, welche Freigaben du in den letzten 24 Stunden gegeben hast, was er entscheiden muss. Merges ohne Abnahme aus dem Status nennst du zuerst.
 
