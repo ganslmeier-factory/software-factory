@@ -248,6 +248,16 @@ test("Konsole: Automatik wird geprüft und mit dem Bestand zusammengeführt", ()
   assert.equal(bad.errors.length, 9, bad.errors.join(" | "));
 });
 
+test("Konsole: Läufe pro Nacht bis zur Obergrenze, auch im Eingabefeld", async () => {
+  const { MAX_RUNS_PER_NIGHT, PAGE } = await import("./console.ts");
+  const set = (n: number) => applyConfigUpdate({ ...base }, { automation: { maxRunsPerNight: n } });
+  assert.deepEqual(set(100).errors, []);
+  assert.equal(set(100).config.automation.maxRunsPerNight, 100);
+  assert.deepEqual(set(MAX_RUNS_PER_NIGHT).errors, []);
+  assert.match(set(MAX_RUNS_PER_NIGHT + 1).errors.join(), new RegExp(`1 bis ${MAX_RUNS_PER_NIGHT}$`));
+  assert.ok(PAGE.includes(`id="a-runs" min="1" max="${MAX_RUNS_PER_NIGHT}"`));
+});
+
 test("Konsole: Nachtliste zeigt Issues mit Label auto samt Plan-Schritt", async () => {
   const { nightList } = await import("./console.ts");
   const plan = parsePlan("# P\n## S0 (aktuell)\n- [ ] L8 Ansage außerhalb der Sprechzeit #34\n");

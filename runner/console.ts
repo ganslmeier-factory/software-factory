@@ -46,6 +46,9 @@ export const MODEL_ALIASES: { value: string; label: string }[] = [
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9.\-_\[\]]{1,63}$/;
 const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
+/** Obergrenze für „Läufe pro Nacht“ in der Konsole. „Rund um die Uhr“ zählt 24 Stunden, 50 reichten dafür nicht. */
+export const MAX_RUNS_PER_NIGHT = 200;
+
 /** Übernimmt nur erlaubte Felder aus `update` in eine Kopie von `current`. Liefert Fehler statt zu raten. */
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
   const next = structuredClone(current);
@@ -109,7 +112,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         else if (typeof w === "object" && TIME_RE.test(w.from) && TIME_RE.test(w.to) && w.from !== w.to) a.window = { from: w.from, to: w.to };
         else errors.push("Zeitfenster: Uhrzeiten wie 22:00 und 06:00, Beginn und Ende verschieden");
       }
-      if ("maxRunsPerNight" in u) { if (int(u.maxRunsPerNight, 1, 50)) a.maxRunsPerNight = u.maxRunsPerNight; else errors.push("Läufe pro Nacht: ganze Zahl von 1 bis 50"); }
+      if ("maxRunsPerNight" in u) { if (int(u.maxRunsPerNight, 1, MAX_RUNS_PER_NIGHT)) a.maxRunsPerNight = u.maxRunsPerNight; else errors.push(`Läufe pro Nacht: ganze Zahl von 1 bis ${MAX_RUNS_PER_NIGHT}`); }
       if ("maxCostPerNight" in u) {
         if (typeof u.maxCostPerNight === "number" && Number.isFinite(u.maxCostPerNight) && u.maxCostPerNight >= 1 && u.maxCostPerNight <= 1000) a.maxCostPerNight = u.maxCostPerNight;
         else errors.push("Kostenbremse pro Nacht: Zahl von 1 bis 1000");
@@ -724,7 +727,7 @@ ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wr
       <div><label class="f" for="a-win">Zeitfenster</label><select id="a-win"><option value="night">Nur im Nachtfenster</option><option value="always">Rund um die Uhr</option></select>
         <div class="times" id="a-times"><input type="time" id="a-from" aria-label="Beginn"> bis <input type="time" id="a-to" aria-label="Ende"></div>
         <p class="hint">Ortszeit des Servers. Die Nachtliste startet nur im Fenster.</p></div>
-      <div><label class="f" for="a-runs">Höchstens Läufe pro Nacht</label><input type="number" id="a-runs" min="1" max="50"></div>
+      <div><label class="f" for="a-runs">Höchstens Läufe pro Nacht</label><input type="number" id="a-runs" min="1" max="${MAX_RUNS_PER_NIGHT}"></div>
       <div><label class="f" for="a-cost">Kostenbremse pro Nacht ($, rechnerisch)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint">Danach startet nichts Neues, Laufendes wird fertig.</p></div>
     </div>
     <p class="hint" id="auto-night" style="margin-top:16px"></p>
