@@ -16,7 +16,7 @@ import {
 import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
-import { SPEC_TAG, fetchOpenIssues, waitsFor, type OpenIssue } from "./picks.ts";
+import { SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 
 export type Config = {
@@ -1097,6 +1097,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(stationFile(cfg, repo, issue.number), { force: true });
       setAutoMergeJobs(cfg.dataDir, repo, [issue.number], null);
       log("job:done", { repo, issue: issue.number });
+      // Für die Kennzahlen (Durchlaufzeit, Kosten je Merge): keine Station, nur der Zeitpunkt des Merges
+      try { appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({ t: new Date().toISOString(), repo, issue: issue.number, phase: "done", status: "merged" }) + "\n"); }
+      catch (e) { log("metrics:error", { error: String(e) }); }
     }
   }
 
@@ -1218,6 +1221,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (phase !== "spec" && onNightList(issue) && !night.inside) continue;
     // Teil-Issues eines Schritts nacheinander: erst weiter, wenn das vorige gemergt ist
     if (current === "new" && onNightList(issue) && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
+    // Vorgänger aus PLAN.md ("braucht: …") noch nicht gemergt: warten statt prüfen, sonst lehnt die Prüfung ab
+    if (phase === "check" && (current === "new" || current === "rejected")) {
+      const needs = unmetNeeds(plan.plan, issue.number, consoleState.openIssues.get(repo));
+      if (needs.length) {
+        if (current === "new" && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}waits`))) {
+          await comment(repo, issue.number, "waits", waitText(needs));
+          log("plan:waits", { repo, issue: issue.number, needs: needs.map((n) => n.id) });
+        }
+        continue;
+      }
+    }
     const autoRun = phase !== "spec" && inScope(night.a, issue, night.inside);
     if (autoRun) {
       const b = budgetLeft(night.a, night.usage, night.running);

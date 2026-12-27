@@ -114,3 +114,15 @@ test("Plan: mehrere Issues am Zeilenende, Markierung für die Automatik", async 
   assert.equal(st[1].auto, false);
   assert.equal(st[2].auto, false, "fertige Schritte werden nicht markiert");
 });
+
+test("Plan: Vorgänger mit (braucht: …) vor den Issue-Verweisen", () => {
+  const p = parsePlan("## S0b\n- [x] M1 IVR #10\n- [ ] M2 Ansagen (braucht: M1) #11\n- [ ] M3 Rückruf (braucht: M1, **M2**) #12 #13\n- [ ] M4 ohne Vorgänger (Klammer bleibt)\n");
+  const [m1, m2, m3, m4] = p.phases[0].steps;
+  assert.equal(m1.needs, undefined);
+  assert.deepEqual(m2.needs, ["M1"]);
+  assert.equal(m2.text, "M2 Ansagen");
+  assert.equal(m2.issue, 11);
+  assert.deepEqual(m3.needs, ["M1", "M2"]);
+  assert.deepEqual(m3.issues, [12, 13]);
+  assert.equal(m4.text, "M4 ohne Vorgänger (Klammer bleibt)");
+});

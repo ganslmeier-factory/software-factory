@@ -1,0 +1,10 @@
+[Unit]
+Description=Software Factory: neuen Stand von main automatisch einspielen
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/software-factory
+Environment=HOME=/root
+Environment=PATH=/root/.bun/bin:/root/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/software-factory/scripts/auto-rollout.sh

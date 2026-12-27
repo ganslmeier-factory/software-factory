@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Neue Version der Factory übernehmen (z. B. nach dem Merge eines Verbesserungs-PRs) und Claude Code im Job-Image aktualisieren.
 # factory-rollout holt zuerst den neuen Stand und startet dann dieses Skript.
-#   ./scripts/rollout.sh            Image bauen, Dienst neu starten
+#   ./scripts/rollout.sh            Timer für den automatischen Rollout einrichten, Image bauen, Dienst neu starten
 #   ./scripts/rollout.sh --install  nur den Befehl factory-rollout einrichten
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,6 +13,16 @@ printf '#!/bin/sh\n# Neue Version der Factory übernehmen, siehe scripts/rollout
 chmod 755 "$BIN.new"
 mv "$BIN.new" "$BIN"
 [ "${1:-}" = "--install" ] && exit 0
+
+# Automatischer Rollout nach Merge (scripts/auto-rollout.sh): Timer einrichten bzw. aktuell halten
+UNITS="${FACTORY_SYSTEMD_DIR:-/etc/systemd/system}"
+if [ -d "$UNITS" ]; then
+  for u in software-factory-autorollout.service software-factory-autorollout.timer; do
+    sed "s#/opt/software-factory#$FACTORY_DIR#g" "deploy/$u" > "$UNITS/$u"
+  done
+  systemctl daemon-reload && systemctl enable --now --quiet software-factory-autorollout.timer \
+    || echo "  Hinweis: Timer für den automatischen Rollout ließ sich nicht einschalten" >&2
+fi
 
 ./scripts/build-image.sh
 systemctl restart software-factory

@@ -1,0 +1,9 @@
+[Unit]
+Description=Software Factory: alle 10 Minuten nach neuem Stand sehen
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+
+[Install]
+WantedBy=timers.target

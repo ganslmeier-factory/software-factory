@@ -23,6 +23,7 @@ const since = arg("--seit"), until = arg("--bis");
 
 if (!existsSync(file)) { console.log(`Noch keine Daten (${file} fehlt).`); process.exit(0); }
 let runs: Run[] = readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
+runs = runs.filter((r) => (r.phase as string) !== "done"); // Merge-Zeitpunkte, keine Läufe (siehe Konsole, Leistung)
 if (days > 0) runs = runs.filter((r) => Date.now() - Date.parse(r.t) <= days * 86400000);
 if (repoFilter) runs = runs.filter((r) => r.repo.includes(repoFilter));
 if (since) runs = runs.filter((r) => r.t >= since);
