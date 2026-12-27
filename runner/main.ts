@@ -18,6 +18,10 @@ import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp,
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
+import {
+  CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
+  openaiOf, plusLoginExists, priceFor, readCatalog, readState, takeBackLogin, writeState, type AgentChoice, type OpenAIConfig,
+} from "./openai.ts";
 
 export type Config = {
   repos: string[];
@@ -56,11 +60,15 @@ export type Config = {
   automation?: Partial<Automation>;
   /** Als GitHub App arbeiten statt mit dem gh-Login des Servers (siehe ghapp.ts und docs/github-app.md) */
   githubApp?: GithubApp;
+  /** OpenAI über Codex CLI: Reserve-Schlüssel, Monatsgrenze, gleichzeitige Läufe (siehe openai.ts). models.<rolle> = "openai:sol" */
+  openai?: OpenAIConfig;
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
-export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; auto?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number };
+export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; auto?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number;
+  /** codex = OpenAI-Modell über Codex CLI, sonst Claude Code. auth: plus, key oder claude */
+  agent?: string; auth?: string };
 export type Phase = "spec" | "check" | "design" | "build" | "accept";
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
@@ -134,6 +142,19 @@ export const DESIGN_OK_LABEL = "design-ok";
 
 /** Modell für eine Rolle: models.<rolle>, sonst model */
 export const modelFor = (cfg: Config, role: Phase | "improve") => cfg.models?.[role] || cfg.model;
+
+/** Wer eine Rolle jetzt ausführt: Claude Code wie bisher oder Codex mit OpenAI-Modell (Plus, sonst Schlüssel, sonst Rückfall auf Claude) */
+export function pickAgent(cfg: Config, role: Phase | "improve"): AgentChoice {
+  const wanted = modelFor(cfg, role);
+  if (!isOpenAI(wanted)) return { agent: "claude", model: wanted, auth: "claude" };
+  const fallback = claudeFallback(cfg.model);
+  if (role === "improve") return { agent: "claude", model: fallback, auth: "claude", note: "Der Verbesserungs-Lauf nutzt immer Claude" };
+  return chooseAgent({
+    wanted, fallback, openai: openaiOf(cfg.openai), plusLogin: plusLoginExists(), keySet: !!process.env.OPENAI_API_KEY,
+    keySpent: keySpendThisMonth(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? ""),
+    state: readState(cfg.dataDir), catalog: readCatalog(cfg.dataDir),
+  });
+}
 
 export function loadConfig(path = CONFIG_PATH): Config {
   const c = JSON.parse(readFileSync(path, "utf8"));
@@ -239,8 +260,9 @@ export function repoSecrets(dir = REPO_ENV_DIR): string[] {
 export function redact(text: string, secrets = repoSecrets()): string {
   return secrets.reduce((t, s) => t.replaceAll(s, "[Zugangsdaten entfernt]"), text)
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
+    .replace(/\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}/g, "[Zugangsdaten entfernt]") // OpenAI-Schlüssel
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
-    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
+    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|CODEX_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
@@ -250,7 +272,9 @@ export function redact(text: string, secrets = repoSecrets()): string {
  * acceptedSha = Commit, den die Abnahme mit grünen Pflicht-Checks bestanden hat. Nur diesen Stand darf Automerge mergen.
  * mergeHold = schon gemeldeter Grund, warum Automerge wartet (damit der Hinweis nur einmal kommt)
  */
-type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string };
+type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
+  /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
+  agentSwitches?: number };
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -446,6 +470,7 @@ export async function listContainers(): Promise<Container[]> {
       mode: info.Config.Labels["sf.mode"] ?? "new",
       model: info.Config.Labels["sf.model"],
       auto: info.Config.Labels["sf.auto"] === "1",
+      agent: info.Config.Labels["sf.agent"] ?? "claude", auth: info.Config.Labels["sf.auth"] ?? "claude",
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -587,9 +612,21 @@ export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, m
   return dir;
 }
 
-/** opts.auto = Lauf zählt fürs Nachtbudget; opts.noQuestions = Rolle arbeitet ohne Rückfrage */
+/** Anmeldung des Agenten im Container: Claude-Token wie bisher, bei Codex ein eigenes CODEX_HOME (Plus) bzw. der Schlüssel */
+function agentArgs(cfg: Config, name: string, choice: AgentChoice): { args: string[]; env: Record<string, string> } {
+  if (choice.agent !== "codex") return { args: ["-e", process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY"], env: {} };
+  const auth = choice.auth === "key" ? "key" : "plus";
+  const home = jobCodexHome(cfg.dataDir, name, auth, CONTAINER_UID);
+  const price = auth === "key" ? priceFor(choice.model, openaiOf(cfg.openai)).join(",") : "";
+  return {
+    args: ["-e", "AGENT=codex", "-e", "CODEX_HOME=/codex-home", "-v", `${home}:/codex-home`, "-e", `CODEX_PRICE=${price}`, ...(auth === "key" ? ["-e", "CODEX_API_KEY"] : [])],
+    env: auth === "key" ? { CODEX_API_KEY: process.env.OPENAI_API_KEY ?? "" } : {},
+  };
+}
+
+/** opts.auto = Lauf zählt fürs Nachtbudget; opts.noQuestions = Rolle arbeitet ohne Rückfrage; opts.choice = schon gewählter Agent */
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
-  opts: { auto?: boolean; noQuestions?: boolean } = {}) {
+  opts: { auto?: boolean; noQuestions?: boolean; choice?: AgentChoice } = {}) {
   const name = containerName(repo, issue.number);
   const dir = stationDir(cfg, repo, issue.number, phase, mode);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
@@ -609,21 +646,23 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   await syncBoard(cfg, issue.url, status);
 
   const access = await githubAccess(cfg, name, repo, phase);
-  const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
+  const choice = opts.choice ?? pickAgent(cfg, phase);
+  if (choice.note) log("openai:note", { repo, issue: issue.number, phase, wanted: modelFor(cfg, phase), agent: choice.agent, auth: choice.auth, note: choice.note });
+  const agent = agentArgs(cfg, name, choice);
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
-    "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${modelFor(cfg, phase)}`,
-    "--label", `sf.auto=${opts.auto ? 1 : 0}`,
+    "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${choice.model}`,
+    "--label", `sf.auto=${opts.auto ? 1 : 0}`, "--label", `sf.agent=${choice.agent}`, "--label", `sf.auth=${choice.auth}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
-    "-e", `MODEL=${modelFor(cfg, phase)}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    ...access.args, "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    ...access.args, ...agent.args, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo, branchFor(issue.number, phase)),
-  ], access.env);
-  log("job:started", { repo, issue: issue.number, phase, mode, model: modelFor(cfg, phase), container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
+  ], { ...access.env, ...agent.env });
+  log("job:started", { repo, issue: issue.number, phase, mode, model: choice.model, agent: choice.agent, auth: choice.auth, container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
 }
 
 /** Nach dem Architektur-Lauf: Ist der gemeldete Stand gepusht? Liefert den Commit oder einen Grund. */
@@ -736,7 +775,22 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   };
   let problem = reason ?? null;
   if (!problem && !(status.status && endStates[c.phase].includes(status.status))) problem = "Der Lauf hat kein Ergebnis gemeldet.";
-  if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `Claude Code wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
+  const codex = c.agent === "codex";
+  if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `${codex ? "Codex" : "Claude Code"} wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
+  // Codex: erneuerte Anmeldung übernehmen, Fehler von OpenAI merken. Lag es an Plus oder der Modellversion, startet der Lauf neu mit dem nächsten Weg.
+  let switchAgent = false;
+  if (codex) {
+    try { if (takeBackLogin(cfg.dataDir, c.name)) log("openai:login-refreshed", { container: c.name }); } catch (e) { log("openai:login-error", { error: String(e).slice(0, 200) }); }
+    const kind = typeof result.error_kind === "string" ? result.error_kind : undefined;
+    if (problem && kind && c.model) {
+      const before = readState(cfg.dataDir), after = afterError(before, kind, c.model, c.auth ?? "");
+      writeState(cfg.dataDir, after);
+      const s = getState(cfg, c.repo, c.issue);
+      switchAgent = !reason && JSON.stringify(before) !== JSON.stringify(after) && (s.agentSwitches ?? 0) < 2;
+      if (switchAgent) setState(cfg, c.repo, c.issue, { ...s, agentSwitches: (s.agentSwitches ?? 0) + 1, lostRetries: Math.max(0, (s.lostRetries ?? 0) - 1) });
+      log("openai:error", { repo: c.repo, issue: c.issue, model: c.model, auth: c.auth, kind, switchAgent });
+    }
+  }
   if (c.phase === "accept" && asApp(c.repo)) await uploadShots(c.repo, c.issue, dir).catch((e) => log("shots:error", { repo: c.repo, issue: c.issue, error: String(e).slice(0, 200) }));
   const prev = getState(cfg, c.repo, c.issue);
   let designSha = prev.designSha;
@@ -756,7 +810,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     const v = readJobJson(join(dir, "verify.json"));
     if (v?.ok === true && Array.isArray(v.results) && v.results.length && typeof v.sha === "string") acceptedSha = v.sha;
   }
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : "failed";
+  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : switchAgent ? "agent-switch" : "failed";
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, exitCode: c.exitCode, status: metricStatus, problem,
@@ -780,8 +834,12 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
-    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: modelFor(cfg, c.phase), auto: !!c.auto,
+    turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
+    ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}),
   }) + "\n");
+
+  // Plus oder die Modellversion lehnte ab: kein Fehlschlag. Der Status bleibt, der nächste Durchlauf startet die Station neu.
+  if (switchAgent) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
 
   if (ended) {
     setState(cfg, c.repo, c.issue, { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) });
@@ -981,7 +1039,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${modelFor(cfg, "improve")}`, ...access.args, "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${pickAgent(cfg, "improve").model}`, ...access.args, "-e", authVar,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
     "--entrypoint", "/factory/improve.sh", cfg.image], access.env);
   log("improve:started", { repo: cfg.factoryRepo });
@@ -1044,7 +1102,7 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
 /** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster und was in dieser Nacht schon verbraucht ist */
 type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string };
 
-async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }, night: Night) {
+async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number }, night: Night) {
   const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
@@ -1062,6 +1120,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     log("job:stopped", { repo, issue: c.issue, reason: "Label entfernt oder Issue geschlossen" });
     await docker(["kill", c.name]).catch(() => {});
     await docker(["rm", "-f", c.name]).catch(() => {});
+    if (c.agent === "codex") { try { takeBackLogin(cfg.dataDir, c.name); } catch {} slots.codex--; }
     slots.free++;
   }
 
@@ -1237,13 +1296,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       const b = budgetLeft(night.a, night.usage, night.running);
       if (!b.ok) { if (!night.blocked) log("auto:budget", { reason: b.reason }); night.blocked = b.reason!; continue; }
     }
+    // OpenAI-Läufe begrenzen (schont das Plus-Kontingent): Das Issue wartet, bis ein OpenAI-Platz frei ist
+    const choice = pickAgent(cfg, phase);
+    const codexMax = openaiOf(cfg.openai).maxParallel;
+    if (choice.agent === "codex" && codexMax && slots.codex >= codexMax) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
     if (current === "failed" && !answered) {
       const s = getState(cfg, repo, issue.number);
       setState(cfg, repo, issue.number, { ...s, autoRetries: (s.autoRetries ?? 0) + 1 });
       log("auto:retry", { repo, issue: issue.number, phase });
     }
-    const opts = { auto: autoRun, noQuestions: auto(phase) };
+    const opts = { auto: autoRun, noQuestions: auto(phase), choice };
 
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
@@ -1255,6 +1318,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       await launch(cfg, repo, issue, phase, mode, prUrl, undefined, opts);
     }
     slots.free--;
+    if (choice.agent === "codex") slots.codex++;
     if (autoRun) night.running++;
   }
 
@@ -1276,6 +1340,44 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   } else consoleState.nightlyIssues.delete(repo);
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
 }
+
+/** Nutzt irgendeine Rolle ein OpenAI-Modell? */
+export const usesOpenAI = (cfg: Config) => [cfg.model, ...Object.values(cfg.models ?? {})].some((m) => isOpenAI(m));
+
+/**
+ * Einmal am Tag: Modellkatalog des Kontos holen (Grundlage für „neueste Version je Familie“) und die Plus-Anmeldung frisch halten.
+ * Die Erneuerung macht nur dieser Aufruf, allein und vor der Frist von Codex. Jobs arbeiten mit Kopien und lösen sie so nicht aus.
+ */
+async function maintainOpenAI(cfg: Config, now = Date.now()) {
+  if (!usesOpenAI(cfg)) return;
+  const s = readState(cfg.dataDir);
+  const fresh = s.maintainedAt && now - Date.parse(s.maintainedAt) < (s.maintainError ? 3600_000 : 86400_000);
+  if (fresh && existsSync(catalogFile(cfg.dataDir))) return;
+  const plus = plusLoginExists(), key = process.env.OPENAI_API_KEY ?? "";
+  if (!plus && !key) return;
+  const mount = plus ? ["-e", "CODEX_HOME=/codex", "-v", `${CODEX_DIR}:/codex`] : ["-e", "CODEX_API_KEY"];
+  const env = plus ? undefined : { CODEX_API_KEY: key };
+  let error = "";
+  try {
+    if (plus && loginStale(join(CODEX_DIR, "auth.json"), now)) {
+      await docker(["run", "--rm", "--entrypoint", "bash", ...mount, cfg.image, "-c",
+        `cd /tmp && codex exec --skip-git-repo-check -m ${pickLuna(cfg)} 'Antworte nur mit ok.' </dev/null >/dev/null 2>&1`], env, 5 * 60_000);
+      log("openai:login-refreshed", { by: "runner" });
+    }
+    const out = await docker(["run", "--rm", "--entrypoint", "codex", ...mount, cfg.image, "debug", "models"], env, 2 * 60_000);
+    const cat = JSON.parse(out);
+    if (!Array.isArray(cat?.models) || !cat.models.length) throw new Error("Katalog ohne Modelle");
+    mkdirSync(dirname(catalogFile(cfg.dataDir)), { recursive: true });
+    writeFileSync(catalogFile(cfg.dataDir), out);
+    log("openai:catalog", { models: cat.models.length, via: plus ? "plus" : "key" });
+  } catch (e) { error = redact(String(e)).slice(0, 300); log("openai:maintain-error", { error }); }
+  const { maintainError: _old, ...rest } = readState(cfg.dataDir);
+  writeState(cfg.dataDir, { ...rest, maintainedAt: new Date(now).toISOString(), ...(error ? { maintainError: error } : {}) });
+}
+const pickLuna = (cfg: Config) => {
+  const r = chooseAgent({ wanted: "openai:luna", fallback: "sonnet", plusLogin: true, keySet: false, keySpent: 0, state: {}, catalog: readCatalog(cfg.dataDir) });
+  return r.agent === "codex" ? r.model : "gpt-6-luna";
+};
 
 async function tick(cfg: Config) {
   let containers = await listContainers();
@@ -1314,7 +1416,8 @@ async function tick(cfg: Config) {
     await renewTokens(APP, cfg.dataDir, [...containers.map((c) => c.name), ...(improving ? ["sf-improve"] : [])],
       (name, e) => log("github-app:token-error", { container: name, error: String(e).slice(0, 300) }));
   }
-  const slots = { free: a.paused ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0) };
+  const slots = { free: a.paused ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
+  await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
   const win = nightWindow(new Date(), a.window);
   const night: Night = {
     a, inside: win.inside, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : "",
@@ -1357,6 +1460,8 @@ async function main() {
   if (process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
     log("config:warning", { warning: "Beide Login-Arten gesetzt. Es wird nur CLAUDE_CODE_OAUTH_TOKEN an die Jobs gegeben." });
   }
+  // OpenAI-Einstellungen nur melden, nie abbrechen: Ungültiges fällt auf Claude bzw. Standardwerte zurück
+  for (const w of configWarnings({ ...cfg.models, model: cfg.model }, cfg.openai)) log("config:warning", { warning: w });
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
   FACTORY_LOGIN = (await gh(["api", "user", "--jq", ".login"])).trim();
   await connectApp(cfg);

@@ -148,7 +148,7 @@ Tests für Runner und Konsole: `node --test runner/*.test.ts scripts/*.test.ts` 
 
 **Design-Freigabe.** Steht in `requirements.md` `Design-Freigabe: ja`, hält die Factory nach dem Design im Status *Design-Review*. Das Label `design-ok` gibt die Umsetzung frei; ein Kommentar im Issue schickt den Entwurf zur Überarbeitung zurück. `designGate` in der Config: `spec` (Standard), `always`, `never`.
 
-**Modell pro Rolle.** `models.check`, `models.design`, `models.build`, `models.accept`, `models.improve`; fehlende Rollen nehmen `model`.
+**Modell pro Rolle.** `models.check`, `models.design`, `models.build`, `models.accept`, `models.improve`; fehlende Rollen nehmen `model`. Mit `openai:astra|sol|terra|luna` läuft eine Rolle über Codex CLI mit dem neuesten OpenAI-Modell der Familie (ChatGPT Plus, API-Schlüssel als Reserve, sonst Claude), siehe [docs/openai.md](docs/openai.md).
 
 ```json
 "workflow": "kiro",
