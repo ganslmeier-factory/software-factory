@@ -165,7 +165,7 @@ export function publicConfig(c: Record<string, any>) {
 export function weekStats(metrics: string, now = Date.now()) {
   const cutoff = now - 7 * 86400_000;
   const runs = metrics.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } })
-    .filter((r) => r && r.phase !== "done" && Date.parse(r.t) >= cutoff);
+    .filter((r) => r && Date.parse(r.t) >= cutoff);
   const accepts = runs.filter((r) => r.phase === "accept");
   const builds = runs.filter((r) => r.phase === "build" && r.status === "accepting" && r.seconds);
   return {
@@ -177,39 +177,6 @@ export function weekStats(metrics: string, now = Date.now()) {
     failed: runs.filter((r) => r.status === "failed").length,
     buildMinutesAvg: builds.length ? Math.round(builds.reduce((a, r) => a + r.seconds, 0) / builds.length / 60) : null,
     costUsd: Math.round(runs.reduce((a, r) => a + (r.costUsd ?? 0), 0) * 100) / 100,
-  };
-}
-
-/**
- * Fluss-Kennzahlen je Aufgabe (Repo + Issue) über `days` Tage, gezählt ab dem Merge (Zeile phase "done" in metrics.jsonl):
- * Durchlaufzeit vom Start des ersten Laufs bis zum Merge, Anteil der Aufgaben, deren erste Abnahme bestand,
- * Rückfragen je Aufgabe und rechnerische Kosten je gemergter Aufgabe. Grundlage, um Änderungen an Playbook oder Modell zu bewerten.
- */
-export function flowStats(metrics: string, now = Date.now(), days = 30) {
-  const cutoff = now - days * 86400_000;
-  const rows = metrics.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((r) => r && r.repo && r.issue);
-  const byTask = new Map<string, any[]>();
-  for (const r of rows) { const k = `${r.repo}#${r.issue}`; byTask.set(k, [...(byTask.get(k) ?? []), r]); }
-  const merged = [...byTask.values()].filter((rs) => rs.some((r) => r.phase === "done" && Date.parse(r.t) >= cutoff));
-  const hours: number[] = [];
-  let firstPass = 0, withAccept = 0, questions = 0, cost = 0;
-  for (const rs of merged) {
-    const done = Math.max(...rs.filter((r) => r.phase === "done").map((r) => Date.parse(r.t)));
-    const runs = rs.filter((r) => r.phase !== "done" && Date.parse(r.t) <= done);
-    if (runs.length) hours.push((done - Math.min(...runs.map((r) => Date.parse(r.t) - (r.seconds ?? 0) * 1000))) / 3600_000);
-    const acc = runs.find((r) => r.phase === "accept");
-    if (acc) { withAccept++; if (acc.status === "review") firstPass++; }
-    questions += runs.filter((r) => r.status === "question").length;
-    cost += runs.reduce((a, r) => a + (typeof r.costUsd === "number" ? r.costUsd : 0), 0);
-  }
-  const sorted = [...hours].sort((a, b) => a - b), m = sorted.length >> 1;
-  const median = sorted.length ? (sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2) : null;
-  return {
-    days, merged: merged.length,
-    leadHoursMedian: median === null ? null : Math.round(median * 10) / 10,
-    firstPass, withAccept,
-    questionsPerTask: merged.length ? Math.round((questions / merged.length) * 10) / 10 : null,
-    costPerMerge: merged.length ? Math.round((cost / merged.length) * 100) / 100 : null,
   };
 }
 
@@ -455,28 +422,15 @@ async function state(cfg: Config) {
     projects: cfg.repos.map((r) => projectView(r, consoleState.plans.get(r), issues, busy, consoleState.openIssues.get(r), mergeJobs)),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
-    stats: weekStats(metrics), flow: flowStats(metrics),
+    stats: weekStats(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",
       preview: cfg.preview ? "an" : "aus",
       activity: cfg.console?.activityToken ? "an" : "aus",
       openai: openaiAccess(cfg, metrics),
-      rollout: autoRolloutText(cfg.dataDir),
     },
   };
-}
-
-/** Letzter automatischer Rollout (scripts/auto-rollout.sh schreibt autorollout.json) */
-export function autoRolloutText(dataDir: string): string {
-  const raw = readJobFile(join(dataDir, "autorollout.json"), 100_000);
-  if (!raw) return "noch keiner";
-  try {
-    const r = JSON.parse(raw);
-    const at = new Date(r.at).toLocaleString("de-DE", { timeZone: "Europe/Berlin", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-    const label = r.result === "ok" ? "ok" : r.result === "failed" ? "zurückgesprungen" : "ausgesetzt";
-    return `${label}, ${at}: ${r.result === "ok" ? r.title || r.to?.slice(0, 7) : r.message}`;
-  } catch { return "unlesbar"; }
 }
 
 /** Zeile „OpenAI“ unter Zugänge: Plus-Anmeldung, Schlüssel-Budget, Warnungen. Leer, solange keine Rolle OpenAI nutzt und nichts eingerichtet ist. */
@@ -751,12 +705,6 @@ ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wr
     <div class="tile"><div class="l">Abnahme bestanden</div><div class="v" id="k-acc">–</div><div class="s" id="k-dur"></div></div>
     <div class="tile"><div class="l">API-Kosten · 7 Tage</div><div class="v" id="k-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div>
-  <div class="card" id="c-flow"><p class="eyebrow">Leistung · 30 Tage, je gemergter Aufgabe</p><div class="tiles" style="margin:0">
-    <div class="tile"><div class="l">Gemergt</div><div class="v" id="f-merged">–</div><div class="s" id="f-lead"></div></div>
-    <div class="tile"><div class="l">Abnahme beim 1. Mal</div><div class="v" id="f-pass">–</div><div class="s" id="f-pass-s"></div></div>
-    <div class="tile"><div class="l">Rückfragen je Aufgabe</div><div class="v" id="f-q">–</div><div class="s">weniger = Specs klarer</div></div>
-    <div class="tile"><div class="l">Kosten je Merge</div><div class="v" id="f-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
-  </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Zählt erst Aufgaben, die nach dem Update gemergt wurden.</p></div>
   <div id="night-banner"></div>
   <div class="card"><p class="eyebrow">Projekte · Abarbeitungsplan</p><p class="msg" id="m-plan" role="status" style="margin:0 0 8px"></p><div id="projects"><p class="empty">Lade …</p></div>
   <p class="hint">Haken = die Factory arbeitet den Schritt nachts ab. Hat er noch kein Issue, schreibt sie zuerst die Spec als Pull Request, und du gibst sie mit dem Merge frei. Mehrere Issues eines Schritts laufen nacheinander, jeweils nach dem Merge des vorigen. <b>Review</b> = du mergst selbst, <b>Auto</b> = die Factory mergt nach bestandener Abnahme, sofern im Reiter Betrieb auch der Merge auf Automatik steht. Grau = gerade nichts auszuwählen: läuft schon, wartet auf dein Review, ist blockiert, oder alle Issues sind geschlossen.</p>
@@ -862,13 +810,6 @@ async function loadState(){
     $("#k-acc").textContent=s.stats.acceptTotal?s.stats.acceptPassed+" / "+s.stats.acceptTotal:"–";
     $("#k-dur").textContent=s.stats.buildMinutesAvg!=null?"Umsetzung im Schnitt "+s.stats.buildMinutesAvg+" min":"";
     $("#k-cost").textContent=s.stats.costUsd.toFixed(2)+" $";
-    const f=s.flow||{};
-    $("#f-merged").textContent=f.merged??"–";
-    $("#f-lead").textContent=f.leadHoursMedian!=null?"Durchlaufzeit "+(f.leadHoursMedian<48?f.leadHoursMedian.toString().replace(".",",")+" h":Math.round(f.leadHoursMedian/24)+" Tage"):"";
-    $("#f-pass").textContent=f.withAccept?Math.round(100*f.firstPass/f.withAccept)+" %":"–";
-    $("#f-pass-s").textContent=f.withAccept?f.firstPass+" von "+f.withAccept:"";
-    $("#f-q").textContent=f.questionsPerTask!=null?String(f.questionsPerTask).replace(".",","):"–";
-    $("#f-cost").textContent=f.costPerMerge!=null?f.costPerMerge.toFixed(2).replace(".",",")+" $":"–";
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
@@ -920,7 +861,7 @@ async function loadState(){
         +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
     if(focused)document.getElementById(focused)?.focus();
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
-    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
+    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
     $("#stamp").innerHTML=(s.lastError?'<span style="color:var(--signal)">Letzter Durchlauf mit Fehler</span><br>':'')+(age==null?"Runner startet …":"Letzter Durchlauf vor "+(age<90?age+" s":Math.round(age/60)+" min"));
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}

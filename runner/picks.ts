@@ -83,39 +83,6 @@ export function waitsFor(plan: Plan | undefined, number: number, open: OpenIssue
   return undefined;
 }
 
-/** Plan-Schritt, zu dem ein Issue gehört (verknüpft oder über Titel bzw. "Plan-Schritt:" zugeordnet) */
-export function stepOf(plan: Plan | undefined, number: number, open: OpenIssue[] = []): PlanStep | undefined {
-  return plan ? allSteps(plan).find((s) => stepIssues(plan, s, open).includes(number)) : undefined;
-}
-
-/**
- * Vorgänger aus "(braucht: …)", die noch nicht fertig sind. Fertig heißt: in PLAN.md abgehakt oder alle Issues des
- * Schritts geschlossen (gemergt). Ein Vorgänger ohne Issue und ohne Haken zählt als offen. Unbekannte Kennungen werden
- * übergangen, damit ein Tippfehler nichts für immer anhält.
- */
-export function unmetNeeds(plan: Plan | undefined, number: number, open: OpenIssue[] | undefined): { id: string; issues: number[] }[] {
-  if (!plan || !open) return [];
-  const step = stepOf(plan, number, open);
-  if (!step?.needs?.length) return [];
-  const out: { id: string; issues: number[] }[] = [];
-  for (const id of step.needs) {
-    const need = allSteps(plan).find((s) => s.id === id);
-    if (!need || need === step || need.status === "done") continue;
-    const refs = stepIssues(plan, need, open);
-    const stillOpen = refs.filter((n) => open.some((i) => i.number === n));
-    if (refs.length && !stillOpen.length) continue;
-    out.push({ id, issues: stillOpen });
-  }
-  return out;
-}
-
-/** Hinweis im Issue, solange Vorgänger fehlen */
-export const waitText = (needs: { id: string; issues: number[] }[]) => [
-  `### ⏳ Wartet auf ${needs.map((n) => n.id).join(", ")}`, ``,
-  `Laut \`PLAN.md\` braucht dieser Schritt ${needs.map((n) => n.issues.length ? `${n.id} (${n.issues.map((i) => `#${i}`).join(", ")})` : `${n.id} (noch ohne Issue)`).join(", ")}.`,
-  `Die Prüfung startet von selbst, sobald alles davon gemergt bzw. in \`PLAN.md\` abgehakt ist.`,
-].join("\n");
-
 export const newIssueText = (step: PlanStep, phase: string) => [
   `Plan-Schritt: ${stepKey(step)}`, ``,
   `${step.text}${phase ? ` (Phase ${phase})` : ""}`, ``,

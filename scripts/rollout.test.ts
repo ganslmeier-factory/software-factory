@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -20,12 +20,11 @@ esac`);
   stub("curl", `[ -z "$FAIL_CURL" ] || exit 22; echo '{"version":"2.1.360"}'`);
   stub("systemctl", `echo "systemctl $*" >> "${dir}/log"`);
   stub("git", `echo "git $*" >> "${dir}/log"; [ "$1" = log ] && echo "Letzter Commit"; exit 0`);
-  mkdirSync(join(dir, "units"));
-  const e = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FACTORY_BIN_DIR: dir, FACTORY_SYSTEMD_DIR: join(dir, "units"), FAIL_BUILD: "", FAIL_CURL: "", ...env };
+  const e = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FACTORY_BIN_DIR: dir, FAIL_BUILD: "", FAIL_CURL: "", ...env };
   execFileSync(join(root, "scripts/rollout.sh"), ["--install"], { env: e });
   assert.ok(!existsSync(join(dir, "log")), "--install darf nichts bauen");
   const r = spawnSync(join(dir, "factory-rollout"), { env: e, encoding: "utf8" });
-  return { ...r, dir, log: readFileSync(join(dir, "log"), "utf8") };
+  return { ...r, log: readFileSync(join(dir, "log"), "utf8") };
 }
 
 test("Rollout: holt den Stand, baut mit neuester Claude-Code-Version, startet den Dienst neu", () => {
@@ -36,9 +35,6 @@ test("Rollout: holt den Stand, baut mit neuester Claude-Code-Version, startet de
   assert.match(r.log, /--build-arg CODEX_VERSION=2\.1\.360 /);
   assert.match(r.log, /systemctl restart software-factory/);
   assert.match(r.stdout, /2\.1\.347 → 2\.1\.360/);
-  // Timer für den automatischen Rollout, mit dem echten Pfad der Factory
-  assert.match(r.log, /systemctl enable --now --quiet software-factory-autorollout\.timer/);
-  assert.match(readFileSync(join(r.dir, "units", "software-factory-autorollout.service"), "utf8"), new RegExp(`ExecStart=${root}/scripts/auto-rollout\\.sh`));
 });
 
 test("Rollout: ohne Versionsabfrage bleibt die vorhandene Version", () => {
@@ -58,6 +54,6 @@ test("Rollout: Erstinstallation ohne Image und ohne Versionsabfrage nimmt latest
 test("Rollout: schlägt der Bau fehl, wird der Dienst nicht neu gestartet", () => {
   const r = run({ FAIL_BUILD: "1" });
   assert.notEqual(r.status, 0);
-  assert.doesNotMatch(r.log, /systemctl restart/);
+  assert.doesNotMatch(r.log, /systemctl/);
   assert.match(r.stderr, /bisherige Image bleibt/);
 });

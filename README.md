@@ -78,8 +78,6 @@ Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/
 
 **Fortschritt in der Konsole.** „Läuft gerade“ zeigt je Issue Prozent, Restzeit und einen Balken über Prüfung → Design → Umsetzung → Abnahme. Die Abschnitte sind so breit wie die übliche Dauer der Phase (Median der letzten 30 Läufe aus `metrics.jsonl`). In der Umsetzung zählen die abgehakten Aufgaben der `tasks.md`, die der Agent bearbeitet (aufklappbar unter „Aufgaben“); in den anderen Phasen die Laufzeit im Vergleich zur üblichen Dauer, höchstens 90 %. Eine Restzeit in Minuten gibt es erst ab 5 beendeten Läufen der Phase oder sobald eine Aufgabe abgehakt ist. Läuft eine Phase 1,5-mal so lang wie üblich, steht dort „länger als üblich“.
 
-**Kennzahlen in der Konsole.** Die Karte „Leistung · 30 Tage“ zeigt je gemergter Aufgabe: Durchlaufzeit vom ersten Lauf bis zum Merge (Median), wie oft die Abnahme beim ersten Mal besteht, Rückfragen und Kosten-Gegenwert. Der Merge-Zeitpunkt steht als Zeile mit Phase `done` in `metrics.jsonl`; erfasst wird er ab dieser Version.
-
 Auswertung auf dem Server:
 
 ```bash
@@ -169,18 +167,13 @@ Die Konsole bietet Opus 5.6 (`claude-opus-5-6`), Fable 5.2 (`claude-fable-5-2`),
 - [ ] L7 Anrufbeantworter, Zeitsteuerung, Ansagen
 ## S1 Praxis-MVP (aktuell)
 - [ ] M1 IVR
-- [ ] M2 Rückruf-Liste (braucht: M1)
 ```
 
 `[x]` fertig, `[~]` in Arbeit, `[ ]` offen, `[!]` blockiert. `#14` am Zeilenende verknüpft den Schritt mit einem Issue. Jede `##`-Überschrift ist eine Phase; `(aktuell)` markiert, wo das Projekt steht (ohne Markierung gilt die erste Phase mit offenen Schritten). Eingerückte Unterpunkte sind Notizen. Die Prüfung nennt im Bericht den passenden Plan-Schritt, die Umsetzung pflegt ihren Schritt im selben PR (`[~]` bzw. `[x]`). Die Konsole zeigt den Plan jedes Projekts mit Links ins Repo und, solange die Factory ein verknüpftes Issue bearbeitet, dessen Status.
 
-**Vorgänger.** `(braucht: M1, M5c)` am Zeilenende sagt, welche Schritte vorher fertig sein müssen. Ein Issue dieses Schritts wartet dann vor der Prüfung, statt abgelehnt zu werden: Die Factory schreibt einmal „Wartet auf …“ ins Issue und startet die Prüfung von selbst, sobald alle Vorgänger fertig sind (Schritt `[x]` oder alle seine Issues geschlossen). Ein schon *abgelehntes* Issue startet weiterhin erst nach einem Kommentar; kommt der vor dem Merge der Vorgänger, wartet es ebenfalls. Unbekannte Kennungen werden ignoriert.
-
 **Nachtliste per Checkbox.** Jeder offene Plan-Schritt hat in der Konsole eine Checkbox. Der Haken setzt an den offenen Issues des Schritts die Labels `factory` und `auto`, ohne Haken werden beide entfernt; der Stand (`factory:<status>`) bleibt, ein neuer Haken macht dort weiter. Als Issues eines Schritts zählen die `#`-Verweise in `PLAN.md` und offene Issues, die seine Kennung am Titelanfang oder in einer Zeile `Spec:` bzw. `Plan-Schritt:` nennen. Hat ein Schritt mehrere, startet das nächste erst, wenn das vorige gemergt ist. Läuft ein Issue gerade oder wartet sein PR auf dich, ist die Checkbox gesperrt.
 
 Hat ein Schritt noch kein Issue, legt der Haken eines an. Die Factory schreibt dann sofort (auch außerhalb des Nachtfensters, ohne Nachtbudget) die `requirements.md` und öffnet einen PR von `factory/spec-<nr>`: Status *Spec-Freigabe*. Mit dem Merge gibst du die Spec frei, danach läuft das Issue wie jedes andere auf der Nachtliste. Ein Kommentar im Issue schickt die Spec zur Überarbeitung zurück. Diese Freigabe bleibt auch bei voller Automatik bei dir oder deinem Projektleiter (siehe unten). Modell: `models.spec`, sonst `model`.
-
-**Automatischer Rollout.** Alle 10 Minuten sieht ein systemd-Timer (`software-factory-autorollout.timer`, eingerichtet von `factory-rollout`) nach, ob `main` einen neuen Stand hat. Läuft gerade kein Job und kein Verbesserungs-Lauf, spielt er ihn ein wie `factory-rollout`. Meldet sich der Runner danach nicht innerhalb von 2 Minuten mit `runner:started`, springt er auf den vorigen Stand zurück und versucht diesen Stand nicht noch einmal; ein neuerer Stand oder `factory-rollout` von Hand geht wieder. Lokale Änderungen auf dem Server überschreibt er nie. Ergebnis in der Konsole unter Zugänge, Zeile „Auto-Rollout“, und in `journalctl -u software-factory-autorollout`. Ausschalten: `sudo touch /etc/software-factory/no-auto-rollout`.
 
 **Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Übersicht (laufende Jobs, Warteschlange, offene Entscheidungen, Wochenzahlen), Modell pro Rolle, Design-Freigabe, Parallelität und Zeitlimits, Status der Zugänge. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
 
