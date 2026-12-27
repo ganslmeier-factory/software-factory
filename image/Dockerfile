@@ -25,6 +25,7 @@ COPY image/bin/ /usr/local/bin/
 COPY image/entrypoint.sh /factory/entrypoint.sh
 COPY image/preview.sh /factory/preview.sh
 COPY image/improve.sh /factory/improve.sh
+COPY image/codex-stream.mjs /factory/codex-stream.mjs
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
 COPY workflows/ /factory/workflows/

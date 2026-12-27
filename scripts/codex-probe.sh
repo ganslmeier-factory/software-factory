@@ -71,7 +71,7 @@ done
 mkdir -p leer && cd leer
 while read -r f m; do
   [ -n "$m" ] || continue
-  timeout 300 codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -m "$m" "Antworte nur mit dem Wort ok." > "/out/kurz-$f.jsonl" 2> "/out/kurz-$f.err"
+  timeout 300 codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -m "$m" "Antworte nur mit dem Wort ok." < /dev/null > "/out/kurz-$f.jsonl" 2> "/out/kurz-$f.err"
   code=$?
   usage=$(grep '"turn.completed"' "/out/kurz-$f.jsonl" | tail -n 1 | jq -c .usage 2>/dev/null)
   fehler=$(grep -E '"(turn.failed|error)"' "/out/kurz-$f.jsonl" | tail -n 1 | head -c 300)
@@ -90,7 +90,7 @@ mkdir -p repo && cd repo && git init -q && git config user.email probe@local && 
 echo "# Probe" > README.md && git add . && git commit -qm init
 timeout 900 codex exec --json --dangerously-bypass-approvals-and-sandbox -m "$SOL" -o /out/auftrag-antwort.txt \
   "Lege die Datei hello.txt mit dem Inhalt ok an und führe danach ls -la aus. Nenne am Ende die Namen aller Skills, die dir zur Verfügung stehen, als Liste." \
-  > /out/auftrag.jsonl 2> /out/auftrag.err
+  < /dev/null > /out/auftrag.jsonl 2> /out/auftrag.err
 code=$?
 say "Auftrag ($SOL): Exit $code, hello.txt $( [ "$(cat hello.txt 2>/dev/null)" = ok ] && echo angelegt || echo fehlt )"
 say "Ereignisarten: $(jq -r '.type + (if .item.type then "/" + .item.type else "" end)' /out/auftrag.jsonl 2>/dev/null | sort | uniq -c | awk '{printf "%s×%s ", $1, $2}')"

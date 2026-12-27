@@ -9,8 +9,9 @@ import { dirname, basename, join } from "node:path";
 import { timingSafeEqual } from "node:crypto";
 import {
   CONFIG_PATH, NIGHTLY_DIR, NIGHTLY_LABEL, STATUS, STEPS, consoleState, nightlyFile, appSlug, factoryLogin, gh, jobDir, listContainers, loadConfig, modelFor,
-  readJobFile, readJobJson, redact, type Config, type Phase,
+  pickAgent, readJobFile, readJobJson, redact, usesOpenAI, type Config, type Phase,
 } from "./main.ts";
+import { FAMILIES, FAMILY_LABEL, configWarnings, keySpendThisMonth, openaiOf, parseModel, plusBlocked, plusLoginExists, readState } from "./openai.ts";
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
@@ -34,6 +35,8 @@ export const MODEL_CHOICES: { value: string; label: string }[] = [
   { value: "claude-sonnet-5-6", label: "Sonnet 5.6" },
   { value: "claude-haiku-5-5", label: "Haiku 5.5" },
 ];
+// OpenAI über Codex CLI: immer die neueste Version der Familie (siehe openai.ts)
+export const OPENAI_CHOICES: { value: string; label: string }[] = FAMILIES.map((f) => ({ value: `openai:${f}`, label: `OpenAI ${FAMILY_LABEL[f]}` }));
 // Kurznamen ohne feste Version: weiter gültig, in der Auswahl nur sichtbar, solange sie eingestellt sind
 export const MODEL_ALIASES: { value: string; label: string }[] = [
   { value: "opus", label: "Opus (neueste)" },
@@ -44,6 +47,8 @@ export const MODEL_ALIASES: { value: string; label: string }[] = [
 // ---------- Einstellungen prüfen und schreiben ----------
 
 const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9.\-_\[\]]{1,63}$/;
+/** Claude-Name oder openai:<familie>/openai:gpt-… ; Unbekanntes mit openai: wird abgelehnt statt still auf Claude zu fallen */
+const validModel = (m: string) => (m.toLowerCase().startsWith("openai:") ? parseModel(m).provider === "openai" : MODEL_RE.test(m));
 const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
 /** Obergrenze für „Läufe pro Nacht“ in der Konsole. „Rund um die Uhr“ zählt 24 Stunden, 50 reichten dafür nicht. */
@@ -57,7 +62,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
   for (const k of Object.keys(update)) if (!known.has(k)) errors.push(`Feld ${k} kann hier nicht geändert werden`);
 
   if ("model" in update) {
-    if (typeof update.model === "string" && MODEL_RE.test(update.model)) next.model = update.model;
+    if (typeof update.model === "string" && validModel(update.model)) next.model = update.model;
     else errors.push("Standardmodell: ungültiger Name");
   }
   if ("models" in update) {
@@ -67,7 +72,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
       for (const [role, m] of Object.entries(update.models)) {
         if (!ROLES.some((r) => r.key === role)) { errors.push(`Unbekannte Rolle ${role}`); continue; }
         if (m === "" || m === null) delete next.models[role];
-        else if (typeof m === "string" && MODEL_RE.test(m)) next.models[role] = m;
+        else if (typeof m === "string" && validModel(m)) next.models[role] = m;
         else errors.push(`Modell für ${role}: ungültiger Name`);
       }
     }
@@ -399,7 +404,7 @@ async function state(cfg: Config) {
       try { lastActivityAt = statSync(join(dir, "claude.jsonl")).mtime.toISOString(); } catch {}
       return {
       repo: j.repo, issue: j.issue, title: title(j.repo, j.issue)?.title ?? "", url: title(j.repo, j.issue)?.url ?? "",
-      phase: j.phase, mode: j.mode, model: j.model ?? modelFor(cfg, j.phase),
+      phase: j.phase, mode: j.mode, model: j.model ?? modelFor(cfg, j.phase), agent: j.agent ?? "claude", auth: j.auth ?? "claude",
       step: STEPS[readJobJson(join(dir, "status.json"), 10_000)?.step ?? ""] ?? "",
       startedAt: j.startedAt,
       minutes: Math.max(0, Math.round((Date.now() - Date.parse(j.startedAt)) / 60000)),
@@ -423,8 +428,21 @@ async function state(cfg: Config) {
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",
       preview: cfg.preview ? "an" : "aus",
       activity: cfg.console?.activityToken ? "an" : "aus",
+      openai: openaiAccess(cfg, metrics),
     },
   };
+}
+
+/** Zeile „OpenAI“ unter Zugänge: Plus-Anmeldung, Schlüssel-Budget, Warnungen. Leer, solange keine Rolle OpenAI nutzt und nichts eingerichtet ist. */
+export function openaiAccess(cfg: Config, metrics: string, now = new Date(), plus = plusLoginExists(), key = !!process.env.OPENAI_API_KEY): string {
+  if (!usesOpenAI(cfg) && !plus && !key) return "";
+  const s = readState(cfg.dataDir), o = openaiOf(cfg.openai);
+  const parts = [plus ? (plusBlocked(s, now.getTime()) ? `Plus pausiert bis ${new Date(s.plusBlockedUntil!).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" })} (${s.plusBlockedReason})` : "Plus angemeldet") : "Plus nicht angemeldet"];
+  if (key && o.fallbackKey !== false) parts.push(`Schlüssel ${keySpendThisMonth(metrics, now).toFixed(2).replace(".", ",")} $ von ${o.keyBudgetUsdPerMonth} $ im Monat`);
+  else parts.push("kein Schlüssel");
+  const warn = configWarnings({ ...cfg.models, model: cfg.model }, cfg.openai);
+  if (s.maintainError) warn.push(`Katalog: ${s.maintainError}`);
+  return parts.join(" · ") + (warn.length ? ` · Hinweis: ${warn.join("; ")}` : "");
 }
 
 // Ein Haken nach dem anderen, damit ein Doppelklick kein zweites Issue anlegt
@@ -547,7 +565,10 @@ function handle(path: string) {
     if (req.method === "GET" && url.pathname === "/api/state") return json(await state(cfg));
     if (req.method === "GET" && url.pathname === "/api/config") {
       const raw = JSON.parse(readFileSync(path, "utf8"));
-      return json({ config: publicConfig(raw), roles: ROLES, choices: MODEL_CHOICES, aliases: MODEL_ALIASES, effective: Object.fromEntries(ROLES.map((r) => [r.key, modelFor(cfg, r.key)])) });
+      return json({ config: publicConfig(raw), roles: ROLES, choices: MODEL_CHOICES, openai: OPENAI_CHOICES, aliases: MODEL_ALIASES,
+        effective: Object.fromEntries(ROLES.map((r) => [r.key, modelFor(cfg, r.key)])),
+        // Was beim nächsten Start tatsächlich läuft: aufgelöste OpenAI-Version, Plus oder Schlüssel, Rückfall auf Claude
+        resolved: Object.fromEntries(ROLES.map((r) => [r.key, pickAgent(cfg, r.key)])) });
     }
     if (req.method === "POST" && url.pathname === "/api/config") {
       // Schutz vor Formularen fremder Seiten: nur eigene Aufrufe setzen diesen Kopf
@@ -704,7 +725,7 @@ ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wr
   <div class="card">
     <h2>Modell pro Rolle</h2>
     <table><thead><tr><th>Rolle</th><th>Aufgabe</th><th>Modell</th></tr></thead><tbody id="t-roles"></tbody></table>
-    <p class="hint">„Standard“ nimmt das Standardmodell. Eigene Namen, etwa eine feste Modellversion, über „Eigener Wert“.</p>
+    <p class="hint">„Standard“ nimmt das Standardmodell. OpenAI-Modelle laufen über Codex mit ChatGPT Plus und nehmen immer die neueste Version der Familie. Ist Plus aufgebraucht, springt der API-Schlüssel ein, danach Claude. Eigene Namen, etwa eine feste Modellversion oder <span class="mono">openai:gpt-6.2-sol</span>, über „Eigener Wert“.</p>
   </div>
   <div class="card grid2">
     <div><label class="f" for="f-model">Standardmodell</label><select id="f-model"></select><p class="hint">Gilt für jede Rolle ohne eigenes Modell.</p></div>
@@ -792,7 +813,7 @@ async function loadState(){
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
-      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
+      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+(j.agent==="codex"?' <span class="muted">· '+(j.auth==="key"?"Schlüssel":"Plus")+'</span>':'')+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
       +'<tr class="sub"><td colspan="5">'+taskList(key,j.progress,openRuns)+'<details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
       +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
       +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
@@ -840,7 +861,7 @@ async function loadState(){
         +r.phases.map((p)=>phase(r,p)).join("")+'</details>';}).join(""):'<p class="empty">Kein Projekt angebunden.</p>';
     if(focused)document.getElementById(focused)?.focus();
     $("#t-repos").innerHTML=s.repos.map((r)=>'<tr><td class="mono">'+esc(r)+'</td><td class="muted" style="text-align:right">'+s.issues.filter((i)=>i.repo===r).length+' offene Issues</td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
-    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
+    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
     $("#stamp").innerHTML=(s.lastError?'<span style="color:var(--signal)">Letzter Durchlauf mit Fehler</span><br>':'')+(age==null?"Runner startet …":"Letzter Durchlauf vor "+(age<90?age+" s":Math.round(age/60)+" min"));
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}
@@ -876,19 +897,22 @@ function renderNight(s){const a=s.automation;if(!a)return;
     +'<td>'+mergeToggle("nl",i.repo,[i.number],i.mergeAuto,a.merge==="auto")+(i.mergeNote&&i.mergeAuto&&a.merge==="auto"?'<div class="warn" style="font-size:13px">Wartet: '+esc(i.mergeNote.replace(/\x60/g,""))+'</div>':'')+'</td>'
     +'<td><span class="pill"><span class="dot '+(i.running?"run":i.human?(i.stage==="failed"?"err":"you"):"")+'"></span>'+esc(i.waitsFor?"Wartet auf Merge von #"+i.waitsFor:!i.running&&!i.human&&!i.now&&a.window&&!a.night.inside&&i.stage!=="done"?"Wartet aufs Fenster":i.stageName)+'</span></td></tr>').join("")
     :'<tr><td class="empty" colspan="5">Nichts auf der Nachtliste.</td></tr>';}
-let CFG=null,CHOICES=[],ALIASES=[];
+let CFG=null,CHOICES=[],ALIASES=[],OPENAI=[];
 const has=(list,r)=>(list||[]).some((x)=>x.toLowerCase()===r.toLowerCase());
-function modelName(v){return (CHOICES.concat(ALIASES).find((m)=>m.value===v)||{label:v}).label;}
+function modelName(v){return (CHOICES.concat(ALIASES,OPENAI).find((m)=>m.value===v)||{label:v}).label;}
 function modelSelect(id,value,allowDefault){
-  const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(CHOICES.concat(ALIASES.filter((m)=>m.value===value)).map((m)=>'<option value="'+esc(m.value)+'"'+(m.value===value?" selected":"")+'>'+esc(m.label)+'</option>'));
-  const custom=value&&!CHOICES.concat(ALIASES).some((m)=>m.value===value);
+  const opt=(m)=>'<option value="'+esc(m.value)+'"'+(m.value===value?" selected":"")+'>'+esc(m.label)+'</option>';
+  const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(['<optgroup label="Claude">'+CHOICES.concat(ALIASES.filter((m)=>m.value===value)).map(opt).join("")+'</optgroup>'],
+    OPENAI.length?['<optgroup label="OpenAI (neueste Version)">'+OPENAI.map(opt).join("")+'</optgroup>']:[]);
+  const custom=value&&!CHOICES.concat(ALIASES,OPENAI).some((m)=>m.value===value);
   opts.push('<option value="__custom"'+(custom?" selected":"")+'>Eigener Wert …</option>');
   return '<select id="'+id+'" data-custom="'+esc(custom?value:"")+'">'+opts.join("")+'</select>';
 }
+function resolvedName(r,v){if(!r||r.agent!=="codex")return modelName(r?r.model:v);return r.model+(r.auth==="key"?" · Schlüssel":" · Plus");}
 function readModel(sel){if(sel.value!=="__custom")return sel.value;const v=prompt("Modellname",sel.dataset.custom||"");return v===null?null:v.trim();}
 async function loadConfig(){
-  const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;ALIASES=d.aliases;
-  $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono" title="'+esc(d.effective[r.key])+'">→ '+esc(modelName(d.effective[r.key]))+'</span></td></tr>').join("");
+  const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;ALIASES=d.aliases;OPENAI=d.openai||[];
+  $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono" title="'+esc(d.effective[r.key])+'">→ '+esc(resolvedName(d.resolved&&d.resolved[r.key],d.effective[r.key]))+'</span>'+(d.resolved&&d.resolved[r.key]&&d.resolved[r.key].note?'<div class="hint">'+esc(d.resolved[r.key].note)+'</div>':'')+'</td></tr>').join("");
   $("#f-model").outerHTML=modelSelect("f-model",CFG.model||"opus",false);
   $("#f-gate").value=CFG.designGate||"spec";$("#f-dphase").value=String(CFG.designPhase!==false);
   const A=Object.assign({mode:"individual",roles:{},scope:"label",window:{from:"22:00",to:"06:00"},maxRunsPerNight:10,maxCostPerNight:25},CFG.automation||{});
