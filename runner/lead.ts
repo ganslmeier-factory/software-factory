@@ -17,6 +17,8 @@ import { PLAN_FILE } from "./plan.ts";
 type Gh = (args: string[], input?: string) => Promise<string>;
 type Comment = { author: { login: string } | null; body: string };
 
+/** Name des Projektleiters. Gehört zur Rolle und bleibt auch bei einem anderen KI-Anbieter gleich. */
+export const LEAD_NAME = "Riker";
 export const SPEC_OK_LABEL = "spec-ok";
 const APPROVAL_RE = /^Freigabe:\s*`?([0-9a-f]{40})`?\s*$/gm;
 
@@ -112,6 +114,8 @@ const REFRESH_MS = 30 * 60_000;
 export type LeadStatus = {
   automatic: boolean; paused: boolean; mode: string; window: Automation["window"]; insideWindow: boolean; mergeAuto: boolean; mergeDefault: boolean;
   runs: number; maxRuns: number; costUsd: number; maxCostUsd: number; blocked: string;
+  /** Fahnen des Menschen: zeitlich wichtig. pull = Vorgänger, die dafür noch fehlen */
+  flags: { step: string; due?: string; pull: string[] }[];
   waiting: { issue: number; reason: string }[]; alerts: MergeAlert[];
 };
 
@@ -123,8 +127,9 @@ export function statusBody(s: LeadStatus, at: Date): string {
     `| Automatik | **${yes(s.automatic)}**${s.automatic ? "" : s.paused ? " (Not-Aus)" : " (einzelne Rollen warten auf Freigabe)"} |`,
     `| Not-Aus | ${yes(s.paused)} |`,
     `| Nachtfenster | ${s.window ? `${s.window.from} bis ${s.window.to}, gerade ${s.insideWindow ? "offen" : "zu"}` : "rund um die Uhr"} |`,
-    `| Verbrauch | ${s.runs} von ${s.maxRuns} Läufen, ${s.costUsd.toFixed(2)} $ von ${s.maxCostUsd} $${s.blocked ? ` (${s.blocked})` : ""} |`,
+    `| Verbrauch in 24 Stunden | ${s.runs} von ${s.maxRuns} Läufen, ${s.costUsd.toFixed(2)} $ von ${s.maxCostUsd} $${s.blocked ? ` (${s.blocked})` : ""} |`,
     `| Automerge | ${yes(s.mergeAuto)}, neue Nachtjobs: ${s.mergeDefault ? "Auto" : "Review"} |`, ``,
+    `**Dem Menschen zeitlich wichtig**`, ...(s.flags.length ? s.flags.map((f) => `- ${f.step}${f.due ? `, Wunschtermin ${f.due}` : ""}${f.pull.length ? `, davor noch: ${f.pull.join(", ")}` : ""}`) : ["- nichts markiert"]), ``,
     ...(s.waiting.length ? [`**Automerge wartet**`, ...s.waiting.map((w) => `- #${w.issue}: ${w.reason}`), ``] : []),
     ...(s.alerts.length ? [`**Ohne bestandene Abnahme gemergt (7 Tage)**`, ...s.alerts.map((a) => `- #${a.pr} für #${a.issue}, gemergt von \`${a.by}\``), ``] : []),
     "```json", JSON.stringify({ at: at.toISOString(), ...s }), "```", ``,

@@ -61,15 +61,17 @@ test("Nachtfenster am Tag und ohne Fenster", () => {
   assert.equal(always.start.getTime(), at(12).getTime() - 86400_000);
 });
 
-test("Nachtbudget zählt nur Automatik-Läufe seit Beginn der Nacht", () => {
+test("Bremsen zählen nur Automatik-Läufe, Abbrüche wegen Kontingent nur mit Kosten", () => {
   const lines = [
     { t: new Date(2026, 11, 13, 23).toISOString(), auto: true, costUsd: 5 },  // gestern
     { t: at(22, 30).toISOString(), auto: true, costUsd: 2.5 },
     { t: at(23).toISOString(), auto: false, costUsd: 9 },
     { t: at(23, 30).toISOString(), auto: true, costUsd: null },
+    { t: at(23, 40).toISOString(), auto: true, costUsd: 1, status: "limit" },
   ].map((l) => JSON.stringify(l)).join("\n") + "\nkaputt\n";
-  assert.deepEqual(nightUsage(lines, at(22)), { runs: 2, costUsd: 2.5 });
-  const a = automationOf({ automation: { maxRunsPerNight: 3, maxCostPerNight: 10 } });
+  assert.deepEqual(nightUsage(lines, at(22)), { runs: 2, costUsd: 3.5 });
+  const a = automationOf({ automation: { maxRunsPerDay: 3, maxCostPerDay: 10 } });
+  assert.deepEqual([automationOf({}).maxRunsPerDay, automationOf({ automation: { maxRunsPerNight: 200 } as any }).maxRunsPerDay], [80, 80]);
   assert.equal(budgetLeft(a, { runs: 2, costUsd: 2.5 }, 0).ok, true);
   assert.equal(budgetLeft(a, { runs: 2, costUsd: 2.5 }, 1).ok, false, "laufende zählen mit");
   assert.match(budgetLeft(a, { runs: 0, costUsd: 10 }, 0).reason!, /Kostenbremse/);

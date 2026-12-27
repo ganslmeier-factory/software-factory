@@ -94,19 +94,26 @@ export function stepOf(plan: Plan | undefined, number: number, open: OpenIssue[]
  * übergangen, damit ein Tippfehler nichts für immer anhält.
  */
 export function unmetNeeds(plan: Plan | undefined, number: number, open: OpenIssue[] | undefined): { id: string; issues: number[] }[] {
-  if (!plan || !open) return [];
-  const step = stepOf(plan, number, open);
-  if (!step?.needs?.length) return [];
+  const step = plan && open && stepOf(plan, number, open);
+  return step ? openNeeds(plan!, step, open!) : [];
+}
+/** Wie unmetNeeds, für einen Schritt, der auch noch ohne Issue sein darf */
+export function openNeeds(plan: Plan, step: PlanStep, open: OpenIssue[]): { id: string; issues: number[] }[] {
+  if (!step.needs?.length) return [];
   const out: { id: string; issues: number[] }[] = [];
   for (const id of step.needs) {
     const need = allSteps(plan).find((s) => s.id === id);
-    if (!need || need === step || need.status === "done") continue;
-    const refs = stepIssues(plan, need, open);
-    const stillOpen = refs.filter((n) => open.some((i) => i.number === n));
-    if (refs.length && !stillOpen.length) continue;
-    out.push({ id, issues: stillOpen });
+    if (!need || need === step || stepBuilt(plan, need, open)) continue;
+    out.push({ id, issues: stepIssues(plan, need, open).filter((n) => open.some((i) => i.number === n)) });
   }
   return out;
+}
+
+/** Gebaut: in PLAN.md abgehakt, oder es gibt Issues und alle sind geschlossen */
+export function stepBuilt(plan: Plan, step: PlanStep, open: OpenIssue[]): boolean {
+  if (step.status === "done") return true;
+  const refs = stepIssues(plan, step, open);
+  return refs.length > 0 && !refs.some((n) => open.some((i) => i.number === n));
 }
 
 /** Hinweis im Issue, solange Vorgänger fehlen */

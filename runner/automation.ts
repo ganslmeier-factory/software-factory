@@ -7,7 +7,7 @@
 //     "merge": "approve" | "auto",             // Umsetzungs-PRs: Merge durch den Menschen (Vorgabe) oder Automerge, siehe automerge.ts
 //     "scope": "label" | "all",               // label = nur Issues der Nachtliste (Label "auto")
 //     "window": { "from": "22:00", "to": "06:00" } | null,     // null = rund um die Uhr
-//     "maxRunsPerNight": 10, "maxCostPerNight": 25,           // Bremsen pro Nacht (Kosten rechnerisch in USD)
+//     "maxRunsPerDay": 80, "maxCostPerDay": 120,             // Bremsen für 24 Stunden (Kosten rechnerisch in USD)
 //     "paused": false,                         // Not-Aus: nichts Neues starten, Laufendes abbrechen
 //     "leadRepos": ["besitzer/repo"],          // hier arbeitet ein Projektleiter, siehe lead.ts
 //     "mergeRepos": ["besitzer/repo"]          // neue Nachtjobs stehen hier von selbst auf Automerge
@@ -27,8 +27,8 @@ export type Automation = {
   merge: "auto" | "approve";
   scope: "label" | "all";
   window: { from: string; to: string } | null;
-  maxRunsPerNight: number;
-  maxCostPerNight: number;
+  maxRunsPerDay: number;
+  maxCostPerDay: number;
   paused: boolean;
   leadRepos: string[];
   mergeRepos: string[];
@@ -39,9 +39,12 @@ export const AUTO_LABEL = "auto";
 /** Wie oft die Automatik einen fehlgeschlagenen Lauf von selbst neu startet, bevor der Mensch entscheidet */
 export const AUTO_RETRIES = 1;
 
+/** Obergrenze für „Läufe in 24 Stunden“ in der Konsole */
+export const MAX_RUNS_PER_DAY = 200;
+
 export const AUTO_DEFAULTS: Automation = {
   mode: "individual", roles: {}, merge: "approve", scope: "label", window: { from: "22:00", to: "06:00" },
-  maxRunsPerNight: 10, maxCostPerNight: 25, paused: false, leadRepos: [], mergeRepos: [],
+  maxRunsPerDay: 80, maxCostPerDay: 120, paused: false, leadRepos: [], mergeRepos: [],
 };
 
 /** Wirksame Einstellungen: fehlende Felder aus den Vorgaben */
@@ -98,7 +101,10 @@ export function autoFor(a: Automation, role: AutoRole, issue: { labels: { name: 
 export const mergeAllowed = (a: Automation, issue: { labels: { name: string }[] }, insideWindow: boolean, job: boolean): boolean =>
   a.merge === "auto" && job && onNightList(issue) && inScope(a, issue, insideWindow);
 
-/** Läufe und rechnerische Kosten der Automatik seit `since`, aus metrics.jsonl (Zeilen mit auto: true) */
+/**
+ * Läufe und rechnerische Kosten der Automatik seit `since`, aus metrics.jsonl (Zeilen mit auto: true).
+ * Ein Lauf, den ein leeres Claude-Kontingent beendet hat, zählt nur mit seinen Kosten: Er wird wiederholt.
+ */
 export function nightUsage(metrics: string, since: Date): { runs: number; costUsd: number } {
   let runs = 0, cost = 0;
   for (const line of metrics.split("\n")) {
@@ -106,21 +112,21 @@ export function nightUsage(metrics: string, since: Date): { runs: number; costUs
     let r: any;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r?.auto || !(Date.parse(r.t) >= since.getTime())) continue;
-    runs++;
+    if (r.status !== "limit") runs++;
     cost += typeof r.costUsd === "number" ? r.costUsd : 0;
   }
   return { runs, costUsd: Math.round(cost * 100) / 100 };
 }
 
-/** Ist noch Budget für einen weiteren Automatik-Lauf in dieser Nacht? `running` = laufende Automatik-Läufe. */
+/** Ist in den letzten 24 Stunden noch Budget für einen weiteren Automatik-Lauf? `running` = laufende Automatik-Läufe. */
 export function budgetLeft(a: Automation, usage: { runs: number; costUsd: number }, running: number): { ok: boolean; reason?: string } {
-  if (usage.runs + running >= a.maxRunsPerNight) return { ok: false, reason: `${a.maxRunsPerNight} Läufe pro Nacht erreicht` };
-  if (usage.costUsd >= a.maxCostPerNight) return { ok: false, reason: `Kostenbremse ${a.maxCostPerNight} $ erreicht` };
+  if (usage.runs + running >= a.maxRunsPerDay) return { ok: false, reason: `${a.maxRunsPerDay} Läufe in 24 Stunden erreicht` };
+  if (usage.costUsd >= a.maxCostPerDay) return { ok: false, reason: `Kostenbremse ${a.maxCostPerDay} $ in 24 Stunden erreicht` };
   return { ok: true };
 }
 
 /** Zusatz für den Prompt, wenn die Rolle ohne Rückfrage arbeiten soll */
 export const AUTO_PROMPT =
-  "Automatik (Nachtbetrieb): Gerade kann niemand antworten. Stelle keine Rückfrage, sondern triff eine begründete Annahme " +
-  "und schreibe sie in deinen Bericht unter der Überschrift „Annahmen“, damit der Mensch sie morgens prüfen kann. " +
+  "Automatik: Gerade kann niemand antworten. Stelle keine Rückfrage, sondern triff eine begründete Annahme " +
+  "und schreibe sie in deinen Bericht unter der Überschrift „Annahmen“, damit der Projektleiter oder der Mensch sie prüfen kann. " +
   "Ende mit question nur, wenn ohne Antwort gar nichts Sinnvolles baubar ist. Merge, Deploy und Zugriffe auf Produktivsysteme sind tabu.";

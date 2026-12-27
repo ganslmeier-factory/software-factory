@@ -39,8 +39,8 @@
     "merge": "approve",
     "scope": "label",
     "window": { "from": "22:00", "to": "06:00" },
-    "maxRunsPerNight": 10,
-    "maxCostPerNight": 25,
+    "maxRunsPerDay": 80,
+    "maxCostPerDay": 120,
     "paused": false
   },
   "console": {
