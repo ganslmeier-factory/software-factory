@@ -11,14 +11,15 @@ import { createHash, type Hash } from "node:crypto";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 import {
-  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, inScope, listed, mergeAllowed, nightUsage, nightWindow, onNightList, type Automation, type AutoRole,
+  AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, listed, mergeAllowed, usageSince, type Automation, type AutoRole,
 } from "./automation.ts";
 import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
 import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
-import { SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
+import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
+import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, suiteFile, suiteGate, suiteSummary, suiteText, suitesDir, writeSuite, type SuiteState } from "./suite.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 import {
   CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
@@ -60,7 +61,7 @@ export type Config = {
   /** Projektleiter je Repo: Anbieter (heute nur "claude") und Link zum Chat, den die Konsole öffnet */
   leads?: Record<string, { provider?: string; chatUrl?: string }>;
   console?: { port?: number; password: string; statusToken?: string; activityToken?: string };
-  /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
+  /** Automatik (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
   automation?: Partial<Automation>;
   /** Als GitHub App arbeiten statt mit dem gh-Login des Servers (siehe ghapp.ts und docs/github-app.md) */
   githubApp?: GithubApp;
@@ -115,7 +116,7 @@ export const appSlug = () => APP?.slug ?? "";
 const asApp = (repo: string) => !!APP?.covers(repo);
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
-export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean;
+export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; needsSpec?: boolean;
   /** Letzte Meldung der Factory im Issue: seit wann es in diesem Stand steht */
   since?: string;
   /** Warum Automerge diesen Pull Request gerade nicht mergt */
@@ -130,11 +131,13 @@ export const consoleState = {
   dispatch: new Map<string, Dispatch | null>(),
   lastTickAt: "", lastError: "",
   /** Stand der Automatik nach dem letzten Durchlauf: Fenster, Verbrauch der letzten 24 Stunden, warum gerade nichts startet */
-  night: { inside: false, start: "", runs: 0, costUsd: 0, running: 0, blocked: "" },
+  /** Laufende volle Testreihen, belegen je einen Platz */
+  suites: 0,
+  night: { runs: 0, costUsd: 0, running: 0, blocked: "" },
 };
 
 // ---------- Nächtliche Testläufe ----------
-// Ein Cronjob des Zielrepos (z. B. scripts/sipp-nightly.sh in Praxis-PBX) schreibt seinen Stand nach
+// Lange Tests startet die Factory nach Bedarf selbst (suite.ts). Ein eigener Cronjob eines Zielrepos kann seinen Stand weiter melden, nach
 // NIGHTLY_DIR/<owner>_<repo>.json. Die Konsole zeigt ihn an; offene Issues mit Label "nightly" holt der Runner.
 export const NIGHTLY_DIR = process.env.FACTORY_NIGHTLY_DIR ?? "/var/lib/factory-nightly";
 export const NIGHTLY_LABEL = "nightly";
@@ -632,7 +635,7 @@ function agentArgs(cfg: Config, name: string, choice: AgentChoice): { args: stri
   };
 }
 
-/** opts.auto = Lauf zählt fürs Nachtbudget; opts.noQuestions = Rolle arbeitet ohne Rückfrage; opts.choice = schon gewählter Agent */
+/** opts.auto = Lauf zählt für die Bremsen; opts.noQuestions = Rolle arbeitet ohne Rückfrage; opts.choice = schon gewählter Agent */
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
   opts: { auto?: boolean; noQuestions?: boolean; choice?: AgentChoice } = {}) {
   const name = containerName(repo, issue.number);
@@ -940,6 +943,17 @@ async function writeCaddy(cfg: Config, previews: Preview[]) {
 
 const previewDir = (cfg: Config, name: string) => join(cfg.dataDir, "previews", name);
 
+/** Holt den Quellcode nach <src>/app, in einem kurzen Container mit GitHub-Zugang. Ohne Branch: Standard-Branch. Liefert den Commit. */
+async function fetchSource(repo: string, image: string, src: string, branch = ""): Promise<string> {
+  rmSync(src, { recursive: true, force: true });
+  mkdirSync(src, { recursive: true });
+  chownSync(src, CONTAINER_UID, CONTAINER_UID);
+  const ghToken = asApp(repo) ? await APP!.token(repo, "preview") : (await gh(["auth", "token"])).trim();
+  return (await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=${branch}`, "-e", "GH_TOKEN",
+    "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
+    `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 \${BRANCH:+--branch "$BRANCH"} && git -C /src/app rev-parse HEAD`], { GH_TOKEN: ghToken })).trim();
+}
+
 /** Startet/aktualisiert Vorschauen für offene Factory-PRs und räumt alte weg. */
 async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   if (!cfg.preview) return;
@@ -984,13 +998,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
     // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
     const src = previewDir(cfg, name);
-    rmSync(src, { recursive: true, force: true });
-    mkdirSync(src, { recursive: true });
-    chownSync(src, CONTAINER_UID, CONTAINER_UID);
-    const ghToken = asApp(repo) ? await APP!.token(repo, "preview") : (await gh(["auth", "token"])).trim();
-    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
-      "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
-      `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
+    await fetchSource(repo, image, src, `factory/${issueNr}`);
 
     // 2. … und die App ohne jegliche Zugangsdaten starten
     await docker(["run", "-d", "--name", name,
@@ -1095,12 +1103,12 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
   const pr = await findPr(repo, issue.number, "open");
   if (!pr) return { merged: false };
   const s = getState(cfg, repo, issue.number);
-  // Ein Durchlauf kann dauern (Image-Bau). Direkt vor dem Merge deshalb neu lesen: Not-Aus, Schalter, Fenster, Labels, Kommentare
+  // Ein Durchlauf kann dauern (Image-Bau). Direkt vor dem Merge deshalb neu lesen: Not-Aus, Schalter, Labels, Kommentare
   const stillOn = async () => {
     const a = automationOf(existsSync(CONFIG_PATH) ? loadConfig() : cfg);
     const now: Issue = { ...issue, ...JSON.parse(await gh(["issue", "view", String(issue.number), "-R", repo, "--json", "labels,comments"])) };
     return stageOf(now) === "review" && !humanCommentsSinceFactory(cfg, now).length
-      && mergeAllowed(a, now, nightWindow(new Date(), a.window).inside, isAutoMergeJob(autoMergeJobs(cfg.dataDir, a.mergeRepos), repo, issue.number));
+      && mergeAllowed(a, isAutoMergeJob(autoMergeJobs(cfg.dataDir, a.mergeRepos), repo, issue.number));
   };
   const r = await tryMerge(gh, repo, pr.number, s.acceptedSha, stillOn);
   if (r.action === "wait") return { merged: false, note: r.reason };
@@ -1120,8 +1128,8 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
   return { merged: false, note: r.reason };
 }
 
-/** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster, Verbrauch der letzten 24 Stunden und Pausen */
-type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string; limits: ClaudeLimits };
+/** Automatik-Stand für einen Durchlauf: Einstellungen, Verbrauch der letzten 24 Stunden und Pausen */
+type Night = { a: Automation; usage: { runs: number; costUsd: number }; running: number; blocked: string; limits: ClaudeLimits };
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number }, night: Night) {
   let issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
@@ -1131,7 +1139,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   consoleState.plans.set(repo, plan);
   if (plan.state === "error") log("plan:error", { repo, error: plan.error });
 
-  // Nur für die Checkboxen und die Reihenfolge der Nachtliste: ein Fehler hier hält sonst nichts auf
+  // Für Baum, Vorgänger und Reihenfolge: ein Fehler hier hält sonst nichts auf
   try { consoleState.openIssues.set(repo, await fetchOpenIssues(gh, repo)); }
   catch (e) { log("issues:error", { repo, error: String(e).slice(0, 200) }); }
 
@@ -1201,12 +1209,14 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       });
     } catch (e) { log("lead:error", { repo, error: String(e).slice(0, 300) }); }
   }
+  let suite: Awaited<ReturnType<typeof suiteOf>> = null;
+  try { suite = await suiteOf(repo); } catch (e) { log("suite:error", { repo, error: String(e).slice(0, 200) }); }
   for (const issue of issues) {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
     const labels = labelState(issue);
     // Die Spec gibt immer der Mensch oder sein Projektleiter frei, auch bei voller Automatik
-    const auto = (role: Phase) => role !== "spec" && autoFor(night.a, role as AutoRole, issue, night.inside);
+    const auto = (role: Phase) => role !== "spec" && autoFor(night.a, role as AutoRole);
     if (running) {
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
@@ -1235,7 +1245,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       const pr = await findPr(repo, issue.number, "merged", "spec");
       const path = pr && (await readSpecPr(repo, issue.number, pr.url)).path;
       if (path) {
-        const text = `### ✅ Spec freigegeben\n\nSpec: ${path}\n\n_${onNightList(issue) ? "Die Umsetzung läuft im nächsten Nachtfenster." : "Die Factory macht jetzt weiter."}_`;
+        const text = `### ✅ Spec freigegeben\n\nSpec: ${path}\n\n_Die Factory macht jetzt weiter._`;
         await comment(repo, issue.number, "spec_ok", text);
         issue.comments.push({ author: { login: FACTORY_LOGIN }, body: `${MARK}spec_ok -->\n${text}`, createdAt: new Date().toISOString() });
         rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
@@ -1290,7 +1300,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       if (prUrl) { phase = "build"; mode = "change-request"; }
     }
     // Höchstens ein Merge je Repo und Durchlauf: Danach muss GitHub die übrigen Pull Requests neu auf Konflikte prüfen
-    else if (current === "review" && !mergedOne && mergeAllowed(night.a, issue, night.inside, isAutoMergeJob(mergeJobs, repo, issue.number))) {
+    else if (current === "review" && !mergedOne && mergeAllowed(night.a, isAutoMergeJob(mergeJobs, repo, issue.number))) {
       try {
         const m = await autoMerge(cfg, repo, issue);
         mergedOne = m.merged;
@@ -1300,12 +1310,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
-    // Nachtliste: startet nur im Nachtfenster und nur, solange das Budget reicht
     if (night.a.paused) continue;
-    // Ausnahme: Die Spec entsteht sofort, damit sie vor der Nacht freigegeben werden kann. Sie zählt nicht zum Budget.
-    if (phase !== "spec" && onNightList(issue) && !night.inside) continue;
     // Teil-Issues eines Schritts nacheinander: erst weiter, wenn das vorige gemergt ist
-    if (current === "new" && onNightList(issue) && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
+    if (current === "new" && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
     // Vorgänger aus PLAN.md ("braucht: …") noch nicht gemergt: warten statt prüfen, sonst lehnt die Prüfung ab
     if (phase === "check" && (current === "new" || current === "rejected")) {
       const needs = unmetNeeds(plan.plan, issue.number, consoleState.openIssues.get(repo));
@@ -1317,7 +1324,17 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
         continue;
       }
     }
-    const autoRun = phase !== "spec" && inScope(night.a, issue, night.inside);
+    // Vor einem Abnahme-Schritt läuft die volle Testreihe
+    if (phase === "check" && current === "new" && suite && isAcceptanceStep(stepOf(plan.plan, issue.number, consoleState.openIssues.get(repo)))) {
+      const gate = suiteGate(readSuite(cfg.dataDir, repo), suite.head, issue.number, (n) => !!consoleState.openIssues.get(repo)?.some((i) => i.number === n));
+      if (gate === "run") {
+        try { await startSuite(cfg, repo, suite.command, issue.number); slots.free--; }
+        catch (e) { log("suite:error", { repo, issue: issue.number, error: String(e).slice(0, 300) }); }
+      }
+      if (gate !== "go") continue;
+    }
+    // Specs zählen nicht für die Bremsen: Sie sind klein, und ohne sie steht der Plan
+    const autoRun = phase !== "spec";
     if (autoRun) {
       const b = budgetLeft(night.a, night.usage, night.running);
       if (!b.ok) { if (!night.blocked) log("auto:budget", { reason: b.reason }); night.blocked = b.reason!; continue; }
@@ -1351,24 +1368,118 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, [...issues].sort((a, b) => a.number - b.number).map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), since: i.comments.findLast(isFactoryComment)?.createdAt || undefined, mergeNote: mergeNotes.get(i.number) })));
+  if (suite && slots.free > 0 && !night.a.paused && suiteDue(readSuite(cfg.dataDir, repo), suite.head)) {
+    try { await startSuite(cfg, repo, suite.command); slots.free--; }
+    catch (e) { log("suite:error", { repo, error: String(e).slice(0, 300) }); }
+  }
+
+  consoleState.issues.set(repo, [...issues].sort((a, b) => a.number - b.number).map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", needsSpec: needsSpec(i), since: i.comments.findLast(isFactoryComment)?.createdAt || undefined, mergeNote: mergeNotes.get(i.number) })));
   if (lead) {
     const a = night.a;
     await syncStatus(gh, repo, {
-      automatic: leadActive(a, repo), paused: a.paused, mode: a.mode, window: a.window, insideWindow: night.inside,
+      automatic: leadActive(a, repo), paused: a.paused, mode: a.mode,
       mergeAuto: a.merge === "auto", mergeDefault: listed(a.mergeRepos, repo),
       runs: night.usage.runs + night.running, maxRuns: a.maxRunsPerDay, costUsd: night.usage.costUsd, maxCostUsd: a.maxCostPerDay, blocked: night.blocked,
-      flags: flagStatus(plan.plan, flags),
+      flags: flagStatus(plan.plan, flags), suite: suite ? suiteText(readSuite(cfg.dataDir, repo)) : undefined,
       waiting: [...mergeNotes].map(([n, reason]) => ({ issue: n, reason })), alerts: mergeAlerts(cfg.dataDir, repo),
     }, (login) => login === FACTORY_LOGIN || isAppLogin(login)).catch((e) => log("lead:status-error", { repo, error: String(e).slice(0, 300) }));
   }
-  if (existsSync(nightlyFile(NIGHTLY_DIR, repo))) {
+  if (existsSync(nightlyFile(NIGHTLY_DIR, repo)) || existsSync(suiteFile(cfg.dataDir, repo))) {
     try {
       consoleState.nightlyIssues.set(repo, JSON.parse(await gh(["issue", "list", "-R", repo, "--label", NIGHTLY_LABEL, "--state", "open",
         "--json", "number,title,url,createdAt", "--limit", "20"])));
     } catch (e) { log("nightly:error", { repo, error: String(e) }); }
   } else consoleState.nightlyIssues.delete(repo);
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
+}
+
+// ---------- Volle Testreihe nach Bedarf (Regeln in suite.ts) ----------
+
+const suiteName = (repo: string) => `sf-suite-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}`;
+const suiteWork = (cfg: Config, repo: string) => join(suitesDir(cfg.dataDir), suiteName(repo));
+
+export async function listSuites(): Promise<{ name: string; repo: string; running: boolean; startedAt: string; exitCode: number }[]> {
+  const names = (await docker(["ps", "-a", "--filter", "label=sf.suite=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
+  const out = [];
+  for (const name of names) {
+    const info = JSON.parse(await docker(["inspect", name]))[0];
+    out.push({ name, repo: info.Config.Labels["sf.repo"], running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode });
+  }
+  return out;
+}
+
+const suiteCommands = new Map<string, { head: string; command: string }>();
+/** Stand des Standard-Branches und Befehl der Testreihe. null = Repo hat keine. */
+async function suiteOf(repo: string): Promise<{ head: string; command: string } | null> {
+  const head = (await gh(["api", `repos/${repo}/commits/HEAD`, "--jq", ".sha"])).trim();
+  let known = suiteCommands.get(repo);
+  if (known?.head !== head) {
+    let setup = "";
+    try { setup = Buffer.from(JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/setup.json`])).content, "base64").toString("utf8"); }
+    catch (e) { if (!/Not Found|HTTP 404/.test(String(e))) throw e; }
+    known = { head, command: suiteCommand(setup) };
+    suiteCommands.set(repo, known);
+  }
+  return known.command ? known : null;
+}
+
+async function startSuite(cfg: Config, repo: string, command: string, before?: number) {
+  const name = suiteName(repo), src = suiteWork(cfg, repo), old = readSuite(cfg.dataDir, repo);
+  await docker(["rm", "-f", name]).catch(() => {});
+  const image = await imageFor(cfg, repo);
+  const sha = await fetchSource(repo, image, src);
+  // Ohne Zugangsdaten: Die Testreihe braucht nur den Code
+  await docker(["run", "-d", "--name", name, "--label", "sf.suite=1", "--label", `sf.repo=${repo}`, ...agentLimits(cfg),
+    "-v", `${src}/app:/work`, "-w", "/work", "--entrypoint", "bash", image, "-lc", `{ ${command}\n} 2>&1`]);
+  writeSuite(cfg.dataDir, { name: "Volle Testreihe", repo, onDemand: true, state: "running", sha, startedAt: new Date().toISOString(), finishedAt: "", exitCode: null, summary: "",
+    ...(old?.issue ? { issue: old.issue, issueUrl: old.issueUrl } : {}), ...(before ? { before } : {}) });
+  log("suite:started", { repo, sha, before });
+}
+
+/** Beendete Testreihen auswerten, zu lange abbrechen. Liefert, wie viele noch laufen. */
+export async function syncSuites(cfg: Config, paused: boolean): Promise<number> {
+  const all = await listSuites();
+  let running = 0;
+  for (const c of all) {
+    const s = readSuite(cfg.dataDir, c.repo), late = (Date.now() - Date.parse(c.startedAt)) / 60_000 > cfg.jobTimeoutMinutes;
+    if (c.running && !late && !paused) { running++; continue; }
+    if (c.running) await docker(["kill", c.name]).catch(() => {});
+    try {
+      if (s && s.state === "running") {
+        const out = redact(await docker(["logs", "--tail", "400", c.name]).catch(() => ""));
+        if (c.running && paused) writeSuite(cfg.dataDir, { ...s, state: "lost", finishedAt: new Date().toISOString(), summary: "Not-Aus" });
+        else await finishSuite(cfg, s, c.running ? 137 : c.exitCode, out, c.running ? `Zeitlimit von ${cfg.jobTimeoutMinutes} Minuten überschritten` : "");
+      }
+    } catch (e) { log("suite:error", { repo: c.repo, error: String(e).slice(0, 300) }); continue; } // Container bleibt, nächster Durchlauf versucht es wieder
+    await docker(["rm", "-f", c.name]).catch(() => {});
+    rmSync(suiteWork(cfg, c.repo), { recursive: true, force: true });
+  }
+  // Container weg, etwa nach einem Aufräumen auf dem Server
+  for (const repo of cfg.repos) {
+    const s = readSuite(cfg.dataDir, repo);
+    if (s?.state === "running" && !all.some((c) => c.repo === repo)) writeSuite(cfg.dataDir, { ...s, state: "lost", finishedAt: new Date().toISOString(), summary: "Lauf verloren" });
+  }
+  return running;
+}
+
+async function finishSuite(cfg: Config, s: SuiteState, exitCode: number, out: string, reason: string) {
+  const done: SuiteState = { ...s, state: exitCode === 0 ? "passed" : "failed", exitCode, finishedAt: new Date().toISOString(), summary: reason || suiteSummary(out) };
+  const open = s.issue ? (await gh(["api", `repos/${s.repo}/issues/${s.issue}`, "--jq", ".state"])).trim() === "open" : false;
+  if (exitCode === 0) {
+    if (open) await gh(["issue", "close", String(s.issue), "-R", s.repo, "--comment", `Die volle Testreihe läuft wieder durch (Stand \`${s.sha.slice(0, 7)}\`).`]);
+  } else {
+    const important = out.split("\n").filter((l) => /FAILED|ERROR|\b(passed|failed)\b/.test(l)).slice(-40);
+    const text = suiteFailText(done, reason, (important.length ? important : out.trim().split("\n").slice(-40)).join("\n").slice(-6000));
+    if (open) await gh(["issue", "comment", String(s.issue), "-R", s.repo, "--body-file", "-"], text);
+    else {
+      await ensureLabel(gh, s.repo, NIGHTLY_LABEL, "FBCA04", "Fehler der vollen Testreihe");
+      const url = (await gh(["issue", "create", "-R", s.repo, "--title", `Volle Testreihe: Fehler auf ${s.sha.slice(0, 7)}`, "--label", NIGHTLY_LABEL, "--body-file", "-"], text)).trim().split("\n").pop()!;
+      done.issue = Number(url.match(/\/issues\/(\d+)$/)?.[1]) || undefined;
+      done.issueUrl = url;
+    }
+  }
+  writeSuite(cfg.dataDir, done);
+  log("suite:finished", { repo: s.repo, sha: s.sha, state: done.state, summary: done.summary, issue: done.issue });
 }
 
 /** Nutzt irgendeine Rolle ein OpenAI-Modell? */
@@ -1441,6 +1552,8 @@ async function tick(cfg: Config) {
   }
   containers = (await listContainers()).filter((c) => c.running);
   const improving = await improveRunning(cfg);
+  const suites = await syncSuites(cfg, a.paused).catch((e) => { log("suite:error", { error: String(e).slice(0, 300) }); return 0; });
+  consoleState.suites = suites;
   if (APP) {
     await APP.refresh().catch((e) => log("github-app:refresh-error", { error: String(e).slice(0, 300) }));
     await renewTokens(APP, cfg.dataDir, [...containers.map((c) => c.name), ...(improving ? ["sf-improve"] : [])],
@@ -1448,12 +1561,11 @@ async function tick(cfg: Config) {
   }
   // Neue Version wartet: nichts Neues starten, damit scripts/auto-rollout.sh zum Zug kommt
   const draining = rolloutPending(cfg.dataDir), limits = readLimits(cfg.dataDir);
-  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
+  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - containers.length - suites - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
   await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
-  const win = nightWindow(new Date(), a.window);
   const night: Night = {
-    a, inside: win.inside, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : draining ? ROLLOUT_TEXT : "", limits,
-    usage: nightUsage(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", new Date(Date.now() - 86400_000)),
+    a, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : draining ? ROLLOUT_TEXT : "", limits,
+    usage: usageSince(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", new Date(Date.now() - 86400_000)),
   };
 
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
@@ -1469,7 +1581,7 @@ async function tick(cfg: Config) {
   }
 
   consoleState.night = {
-    inside: win.inside, start: win.start.toISOString(), runs: night.usage.runs, costUsd: night.usage.costUsd,
+    runs: night.usage.runs, costUsd: night.usage.costUsd,
     running: night.running, blocked: night.blocked,
   };
   if (!a.paused && !limitFor(limits, pickAgent(cfg, "improve").model)) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));

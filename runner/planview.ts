@@ -65,7 +65,7 @@ function describe(c: Ctx, step: PlanStep, open: OpenIssue[], needs: string[]) {
   const live = refs.map((n) => open.find((i) => i.number === n)).filter((i): i is OpenIssue => !!i);
   const mine = live.map((i) => c.issues.find((x) => x.number === i.number)).filter((i): i is ConsoleIssue => !!i && i.stage !== "done");
   const job = c.jobs.find((j) => refs.includes(j.issue));
-  const jobs = mine.filter((i) => i.auto).map((i) => i.number);
+  const jobs = mine.map((i) => i.number);
   const common = {
     refs: live.map((i) => ({ number: i.number, url: i.url || `https://github.com/${c.repo}/issues/${i.number}`, title: i.title })),
     mergeJobs: jobs, mergeAuto: jobs.length > 0 && jobs.every((n) => isAutoMergeJob(c.mergeJobs, c.repo, n)),
@@ -119,7 +119,7 @@ export function yourTurn(c: Ctx & { lead: boolean; mergeOn: boolean }, now = Dat
     const item = (why: string) => turns.push({ text: `#${i.number} ${i.title}`, why, url: i.url, since: i.since });
     if (i.stage === "design_review") { item("Design freigeben: Label design-ok setzen oder im Issue kommentieren"); continue; }
     if (i.stage === "review") {
-      if (!c.mergeOn || !i.auto || !isAutoMergeJob(c.mergeJobs, c.repo, i.number)) item("Pull Request prüfen und mergen");
+      if (!c.mergeOn || !isAutoMergeJob(c.mergeJobs, c.repo, i.number)) item("Pull Request prüfen und mergen");
       else if (i.mergeNote) item(`Automerge wartet: ${i.mergeNote.replace(/`/g, "")}`);
       continue;
     }

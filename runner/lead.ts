@@ -22,7 +22,7 @@ export const LEAD_NAME = "Riker";
 export const SPEC_OK_LABEL = "spec-ok";
 const APPROVAL_RE = /^Freigabe:\s*`?([0-9a-f]{40})`?\s*$/gm;
 
-/** Der Projektleiter entscheidet nur, solange die volle Automatik läuft. Das Nachtfenster spielt keine Rolle. */
+/** Der Projektleiter entscheidet nur, solange die volle Automatik läuft. */
 export const leadActive = (a: Automation, repo: string) => a.mode === "auto" && !a.paused && listed(a.leadRepos, repo);
 
 /** Zuletzt freigegebener Commit. Es zählen nur Kommentare, deren Autor freigeben darf. */
@@ -112,7 +112,9 @@ const STATUS_TITLE = "Factory-Status";
 const REFRESH_MS = 30 * 60_000;
 
 export type LeadStatus = {
-  automatic: boolean; paused: boolean; mode: string; window: Automation["window"]; insideWindow: boolean; mergeAuto: boolean; mergeDefault: boolean;
+  automatic: boolean; paused: boolean; mode: string; mergeAuto: boolean; mergeDefault: boolean;
+  /** Letzte volle Testreihe auf main, siehe suite.ts */
+  suite?: string;
   runs: number; maxRuns: number; costUsd: number; maxCostUsd: number; blocked: string;
   /** Fahnen des Menschen: zeitlich wichtig. pull = Vorgänger, die dafür noch fehlen */
   flags: { step: string; due?: string; pull: string[] }[];
@@ -126,9 +128,9 @@ export function statusBody(s: LeadStatus, at: Date): string {
     `| | |`, `|---|---|`,
     `| Automatik | **${yes(s.automatic)}**${s.automatic ? "" : s.paused ? " (Not-Aus)" : " (einzelne Rollen warten auf Freigabe)"} |`,
     `| Not-Aus | ${yes(s.paused)} |`,
-    `| Nachtfenster | ${s.window ? `${s.window.from} bis ${s.window.to}, gerade ${s.insideWindow ? "offen" : "zu"}` : "rund um die Uhr"} |`,
+    ...(s.suite ? [`| Volle Testreihe | ${s.suite} |`] : []),
     `| Verbrauch in 24 Stunden | ${s.runs} von ${s.maxRuns} Läufen, ${s.costUsd.toFixed(2)} $ von ${s.maxCostUsd} $${s.blocked ? ` (${s.blocked})` : ""} |`,
-    `| Automerge | ${yes(s.mergeAuto)}, neue Nachtjobs: ${s.mergeDefault ? "Auto" : "Review"} |`, ``,
+    `| Automerge | ${yes(s.mergeAuto)}, neue Aufgaben: ${s.mergeDefault ? "Auto" : "Review"} |`, ``,
     `**Dem Menschen zeitlich wichtig**`, ...(s.flags.length ? s.flags.map((f) => `- ${f.step}${f.due ? `, Wunschtermin ${f.due}` : ""}${f.pull.length ? `, davor noch: ${f.pull.join(", ")}` : ""}`) : ["- nichts markiert"]), ``,
     ...(s.waiting.length ? [`**Automerge wartet**`, ...s.waiting.map((w) => `- #${w.issue}: ${w.reason}`), ``] : []),
     ...(s.alerts.length ? [`**Ohne bestandene Abnahme gemergt (7 Tage)**`, ...s.alerts.map((a) => `- #${a.pr} für #${a.issue}, gemergt von \`${a.by}\``), ``] : []),

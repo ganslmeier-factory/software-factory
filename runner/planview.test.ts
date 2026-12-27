@@ -13,7 +13,7 @@ import { flagsOf } from "./schedule.ts";
 const REPO = "a/b", NOW = Date.parse("2026-12-27T12:00:00Z");
 const ago = (h: number) => new Date(NOW - h * 3600_000).toISOString();
 const open = (number: number, title: string, ...labels: string[]) => ({ number, title, url: `https://github.com/a/b/issues/${number}`, body: "", labels: labels.map((name) => ({ name })) });
-const issue = (number: number, stage: string, extra: Partial<ConsoleIssue> = {}): ConsoleIssue => ({ repo: REPO, number, title: `Aufgabe ${number}`, url: `u${number}`, stage, auto: true, since: ago(1), ...extra }) as ConsoleIssue;
+const issue = (number: number, stage: string, extra: Partial<ConsoleIssue> = {}): ConsoleIssue => ({ repo: REPO, number, title: `Aufgabe ${number}`, url: `u${number}`, stage, since: ago(1), ...extra }) as ConsoleIssue;
 const PLAN = `# Plan
 ## Phase A (aktuell)
 - [x] A0 Fertig

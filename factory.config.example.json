@@ -37,8 +37,6 @@
     "mode": "individual",
     "roles": {},
     "merge": "approve",
-    "scope": "label",
-    "window": { "from": "22:00", "to": "06:00" },
     "maxRunsPerDay": 80,
     "maxCostPerDay": 120,
     "paused": false

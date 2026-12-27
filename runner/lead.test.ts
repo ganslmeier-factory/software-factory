@@ -124,7 +124,7 @@ test("Merge ohne Abnahme: Altbestand zählt nicht, abgenommene und fremde PRs au
   assert.deepEqual(mergeAlerts(dir, "o/R").map((a) => a.pr), [3, 6]);
 });
 
-const status: LeadStatus = { automatic: true, paused: false, mode: "auto", window: { from: "22:00", to: "06:00" }, insideWindow: false, mergeAuto: true, mergeDefault: true,
+const status: LeadStatus = { automatic: true, paused: false, mode: "auto", mergeAuto: true, mergeDefault: true,
   runs: 3, maxRuns: 10, costUsd: 1.5, maxCostUsd: 25, blocked: "", flags: [{ step: "M9", due: "2027-01-15", pull: ["M5d", "M8"] }], waiting: [{ issue: 7, reason: "Konflikte" }], alerts: [] };
 
 test("Status-Issue: anlegen, bei Änderung und spätestens nach 30 Minuten auffrischen, fremde Issues bleiben unberührt", async () => {
@@ -169,7 +169,7 @@ test("Runner: Design-Review wartet auch bei voller Automatik auf design-ok, und 
   setApp(await fakeApp());
   const dir = tmp(), env: any[] = [], ran: string[][] = [];
   const cfg = { repos: ["o/r"], label: "factory", maxParallel: 0, model: "opus", workflow: "kiro", pollSeconds: 60, jobTimeoutMinutes: 90, image: "x", dataDir: dir, containerMemory: "3g", maxReworks: 2,
-    automation: { mode: "auto", window: null, leadRepos: ["o/r"] } } as any;
+    automation: { mode: "auto", leadRepos: ["o/r"] } } as any;
   let labels = ["factory", "auto", "factory:design_review"], actor = "fabrik[bot]";
   const saved = (globalThis as any).Bun;
   (globalThis as any).Bun = { spawn(cmd: string[], opts: any) {

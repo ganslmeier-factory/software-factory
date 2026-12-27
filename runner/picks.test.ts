@@ -4,9 +4,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
-import { SPEC_TAG, setPick, stepIssues, stepPick, waitsFor, type OpenIssue } from "./picks.ts";
+import { SPEC_TAG, stepIssues, waitsFor, type OpenIssue } from "./picks.ts";
 import { STATUS, branchFor, buildPrompt, checkSpecFiles, consoleState, needsSpec, setFactoryLogin } from "./main.ts";
-import { handler, nightList, projectView } from "./console.ts";
 import { estimateProgress, phaseDurations } from "./progress.ts";
 
 const PLAN = parsePlan(`# P
@@ -64,70 +63,12 @@ test("Auswahl: Issues eines Schritts aus PLAN.md und aus offenen Issues, die ihn
   assert.deepEqual(stepIssues(PLAN, step("ohne Kennung"), open), [94]);
 });
 
-test("Auswahl: Checkbox nur, wo ein Haken etwas bewirkt", () => {
-  const p = (id: string, open?: OpenIssue[], run: (n: number) => boolean = none) => stepPick(PLAN, step(id), open, run);
-  assert.equal(p("L7", []), null);
-  assert.equal(p("L10")!.enabled, false, "Issues noch nicht geladen");
-  assert.deepEqual([p("L10", [])!.checked, p("L10", [])!.enabled], [false, true]);
-  assert.equal(p("L11", [])!.enabled, false);
-  assert.match(p("L8", [])!.hint, /geschlossen/);
-  assert.equal(p("L8", [issue(65, "x", "", "factory", "auto", "factory:review")])!.enabled, false);
-  assert.deepEqual(p("L8", [issue(65, "x", "", "factory", "auto")], () => true), { checked: true, enabled: false, hint: "Läuft gerade" });
-  assert.equal(p("L7c", [issue(36, "a", "", "auto"), issue(37, "b")])!.checked, false, "nur teilweise gewählt");
-});
-
-test("Auswahl: Haken setzt factory und auto, Haken weg entfernt beide und lässt den Stand stehen", async () => {
-  const open = [issue(36, "a", "", "factory", "factory:approved"), issue(37, "b")];
-  const { gh, calls } = fakeGh(open);
-  const on: any = await setPick("o/r", PLAN, "L7c", true, deps(gh));
-  assert.match(on.message, /#36, #37/);
-  assert.deepEqual(labels(open, 36), ["auto", "factory", "factory:approved"]);
-  assert.deepEqual(labels(open, 37), ["auto", "factory"]);
-  assert.ok(!calls.some((c) => c[1] === "create" && c[0] === "issue"));
-  await setPick("o/r", PLAN, "L7c", false, deps(gh));
-  assert.deepEqual(labels(open, 36), ["factory:approved"], "ohne factory läuft es nicht tagsüber los");
-  assert.deepEqual(labels(open, 37), []);
-});
-
-test("Auswahl: laufendes Teil-Issue bleibt unberührt", async () => {
-  const open = [issue(36, "a", "", "factory", "factory:working"), issue(37, "b")];
-  const { gh } = fakeGh(open);
-  await setPick("o/r", PLAN, "L7c", true, deps(gh, (n) => n === 36));
-  assert.deepEqual(labels(open, 36), ["factory", "factory:working"]);
-  assert.deepEqual(labels(open, 37), ["auto", "factory"]);
-});
-
-test("Auswahl: Schritt ohne Issue bekommt genau eines, mit Auftrag für die Spec", async () => {
-  const open: OpenIssue[] = [];
-  const { gh, calls } = fakeGh(open);
-  const r: any = await setPick("o/r", PLAN, "L10", true, deps(gh));
-  assert.match(r.message, /#92/);
-  assert.deepEqual(labels(open, 92), ["auto", "factory", "factory:new"]);
-  assert.ok(open[0].body.startsWith("Plan-Schritt: L10\n") && open[0].body.includes(SPEC_TAG));
-  await setPick("o/r", PLAN, "L10", true, deps(gh));
-  await setPick("o/r", PLAN, "L10", false, deps(gh));
-  await setPick("o/r", PLAN, "L10", true, deps(gh));
-  assert.equal(calls.filter((c) => c[0] === "issue" && c[1] === "create").length, 1);
-  assert.deepEqual(labels(open, 92), ["auto", "factory", "factory:new"]);
-});
-
-test("Auswahl: unbekannte, fertige und gesperrte Schritte ändern nichts", async () => {
-  for (const key of ["X9", "L7", "L8", "L11"]) {
-    const { gh, calls } = fakeGh([]);
-    assert.ok("error" in await setPick("o/r", PLAN, key, true, deps(gh)), key);
-    assert.ok(calls.every((c) => c[1] === "list"), key);
-  }
-});
-
-test("Nachtliste: Teil-Issues eines Schritts warten aufeinander", () => {
+test("Teil-Issues eines Schritts warten aufeinander", () => {
   const open = [issue(36, "a", "", "factory", "factory:review"), issue(37, "b", "", "factory", "auto")];
   assert.equal(waitsFor(PLAN, 37, open, "factory"), 36);
   assert.equal(waitsFor(PLAN, 36, open, "factory"), undefined);
   assert.equal(waitsFor(PLAN, 37, open.slice(1), "factory"), undefined, "36 ist geschlossen");
   assert.equal(waitsFor(PLAN, 37, [issue(36, "a"), open[1]], "factory"), undefined, "36 ist nicht bei der Factory");
-  const list = nightList([{ repo: "o/r", number: 37, title: "b", url: "", stage: "new", auto: true }], new Map([["o/r", { state: "ok", plan: PLAN, checkedAt: "" }]]) as any, new Set(), new Map([["o/r", open]]));
-  assert.equal(list[0].waitsFor, 36);
-  assert.equal(list[0].step!.id, "L7c");
 });
 
 test("Spec: Pull Request darf nur Spec-Ordner und PLAN.md ändern und das Issue nicht schließen", () => {
@@ -161,45 +102,12 @@ test("Spec: eigener Branch, eigener Prompt, bis zur Freigabe nötig", () => {
   assert.deepEqual(est.phases.map((x) => x.key), ["spec"]);
 });
 
-test("Konsole: Plan zeigt Checkbox-Zustand, Auswahl nur mit Anmeldung, eigenem Kopf und bekanntem Repo", async () => {
-  const open = [issue(90, "Urlaub", "Spec: x (L7d)", "factory", "auto")];
-  const v: any = projectView("o/r", { state: "ok", plan: PLAN, checkedAt: "" }, [{ repo: "o/r", number: 90, title: "", url: "", stage: "new", auto: true }], new Set(), open);
-  const s = v.phases[0].steps;
-  assert.equal(s[0].pick, null);
-  assert.deepEqual([s[2].pick.checked, s[2].auto, s[2].refs[0].number], [true, true, 90]);
-
-  const dir = mkdtempSync(join(tmpdir(), "sf-pick-")), path = join(dir, "config.json");
-  writeFileSync(path, JSON.stringify({ repos: ["o/r"], dataDir: dir, console: { password: "pw", statusToken: "t" } }));
-  consoleState.plans.set("o/r", { state: "ok", plan: PLAN, checkedAt: "" });
-  const saved = (globalThis as any).Bun, ran: string[][] = [];
-  (globalThis as any).Bun = { spawn(cmd: string[]) {
-    ran.push(cmd);
-    const out = cmd[0] === "gh" && cmd[2] === "list" ? JSON.stringify([issue(93, "L10 Abschluss")]) : "";
-    return { stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {}, exited: Promise.resolve(0) };
-  } };
-  try {
-    const post = (body: unknown, headers: Record<string, string>) => handler(path)(new Request("http://x/api/plan/pick", { method: "POST", headers, body: JSON.stringify(body) }));
-    const auth = { authorization: "Basic " + btoa("factory:pw") }, own = { ...auth, "x-factory-console": "1" };
-    const ok = { repo: "o/r", step: "L10", on: true };
-    assert.equal((await post(ok, { "x-factory-console": "1" })).status, 401);
-    assert.equal((await post(ok, { authorization: "Bearer t", "x-factory-console": "1" })).status, 401);
-    assert.equal((await post(ok, auth)).status, 403);
-    assert.equal((await post({ ...ok, repo: "fremd/repo" }, own)).status, 400);
-    assert.equal((await post({ ...ok, step: "L7" }, own)).status, 409);
-    assert.ok(!ran.some((c) => c[2] === "edit"));
-    assert.equal((await post(ok, own)).status, 200);
-    assert.deepEqual(ran.find((c) => c[2] === "edit")!.slice(3), ["93", "-R", "o/r", "--add-label", "factory", "--add-label", "auto"]);
-    assert.equal(consoleState.issues.get("o/r")![0].auto, true);
-  } finally { (globalThis as any).Bun = saved; consoleState.plans.clear(); consoleState.issues.clear(); consoleState.openIssues.clear(); }
-});
-
-test("Runner: Spec entsteht außerhalb des Nachtfensters, nach dem Merge wartet die Umsetzung auf die Nacht", async () => {
+test("Runner: Spec wartet auf Freigabe, danach startet die Prüfung von selbst, auch ohne Label auto", async () => {
   const { tick } = await import("./main.ts");
   setFactoryLogin("bot");
-  const h = new Date().getHours(), hh = (n: number) => `${String((n + 24) % 24).padStart(2, "0")}:00`;
-  const cfg = (extra = {}) => ({ repos: ["o/r"], label: "factory", maxParallel: 2, model: "opus", workflow: "kiro", pollSeconds: 60, jobTimeoutMinutes: 90, image: "x",
-    dataDir: mkdtempSync(join(tmpdir(), "sf-tick-")), containerMemory: "3g", maxReworks: 2, automation: { mode: "auto", window: { from: hh(h + 3), to: hh(h + 5) }, ...extra } }) as any;
-  const it = { ...issue(92, "L10 Abschluss", SPEC_TAG, "factory", "auto", "factory:new"), comments: [] as any[] };
+  const cfg = () => ({ repos: ["o/r"], label: "factory", maxParallel: 2, model: "opus", workflow: "kiro", pollSeconds: 60, jobTimeoutMinutes: 90, image: "x",
+    dataDir: mkdtempSync(join(tmpdir(), "sf-tick-")), containerMemory: "3g", maxReworks: 2, automation: { mode: "auto" } }) as any;
+  const it = { ...issue(92, "L10 Abschluss", SPEC_TAG, "factory", "factory:new"), comments: [] as any[] };
   let merged = false;
   const ran: string[][] = [];
   const saved = (globalThis as any).Bun;
@@ -227,19 +135,16 @@ test("Runner: Spec entsteht außerhalb des Nachtfensters, nach dem Merge wartet 
     assert.deepEqual(jobs(), ["PHASE=spec BRANCH=factory/spec-92 sf.auto=0"]);
     assert.deepEqual(stage(), ["factory:spec"]);
 
-    // Spec liegt vor: Ohne Merge passiert auch bei voller Automatik im Nachtfenster nichts
+    // Spec liegt vor: Ohne Merge passiert auch bei voller Automatik nichts
     it.labels = it.labels.filter((l) => !l.name.startsWith("factory:")).concat({ name: "factory:spec_review" });
     ran.length = 0;
-    await tick(cfg({ window: null }));
+    await tick(cfg());
     assert.deepEqual([jobs(), stage()], [[], ["factory:spec_review"]]);
 
     merged = true;
     await tick(cfg());
-    assert.deepEqual([jobs(), stage()], [[], ["factory:new"]], "freigegeben, wartet auf die Nacht");
-    assert.match(it.comments.at(-1).body, /spec_ok -->[\s\S]*^Spec: \.kiro\/specs\/abschluss\/requirements\.md$/m);
-
-    await tick(cfg({ window: null }));
     assert.deepEqual(jobs(), ["PHASE=check BRANCH=factory/92 sf.auto=1"]);
+    assert.match(it.comments.at(-1).body, /spec_ok -->[\s\S]*^Spec: \.kiro\/specs\/abschluss\/requirements\.md$/m);
   } finally { (globalThis as any).Bun = saved; consoleState.plans.clear(); consoleState.issues.clear(); consoleState.openIssues.clear(); }
 });
 

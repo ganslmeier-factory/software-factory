@@ -71,9 +71,9 @@ test("Runner: mergt nur, wenn beide Schalter auf Auto stehen, und meldet einen H
   mkdirSync(join(dir, "state"));
   const state = (s: object) => writeFileSync(join(dir, "state", "o__r__7.json"), JSON.stringify(s));
   const cfg = (a = {}) => ({ repos: ["o/r"], label: "factory", maxParallel: 2, model: "opus", workflow: "kiro", pollSeconds: 60, jobTimeoutMinutes: 90, image: "x",
-    dataDir: dir, containerMemory: "3g", maxReworks: 2, automation: { mode: "auto", merge: "auto", window: null, ...a } }) as any;
+    dataDir: dir, containerMemory: "3g", maxReworks: 2, automation: { mode: "auto", merge: "auto", ...a } }) as any;
   const review = { author: { login: "bot" }, body: "<!-- software-factory:review:accept -->\nok", createdAt: "" };
-  const it = (n: number) => ({ number: n, title: "t" + n, body: "", url: "u" + n, labels: ["factory", "auto", "factory:review"].map((name) => ({ name })), comments: [review] as any[] });
+  const it = (n: number) => ({ number: n, title: "t" + n, body: "", url: "u" + n, labels: ["factory", "factory:review"].map((name) => ({ name })), comments: [review] as any[] });
   let issues = [it(7)], pr = { ...PR }, mergeFails = false, late: any[] = [];
   let merged: string[][] = [], notes: string[] = [];
   const saved = (globalThis as any).Bun;
@@ -127,17 +127,17 @@ test("Runner: mergt nur, wenn beide Schalter auf Auto stehen, und meldet einen H
   } finally { (globalThis as any).Bun = saved; consoleState.plans.clear(); consoleState.issues.clear(); consoleState.openIssues.clear(); }
 });
 
-test("Konsole: Merge-Auswahl nur mit eigenem Kopf und für Jobs der Nachtliste, Hinweis auf den Vorrang", async () => {
+test("Konsole: Merge-Auswahl nur mit eigenem Kopf und für Aufgaben der Factory, Hinweis auf den Vorrang", async () => {
   const dir = tmp(), path = join(dir, "config.json");
   writeFileSync(path, JSON.stringify({ repos: ["o/r"], dataDir: dir, console: { password: "pw" } }));
-  consoleState.issues.set("o/r", [{ repo: "o/r", number: 7, title: "", url: "", stage: "review", auto: true }, { repo: "o/r", number: 9, title: "", url: "", stage: "new" }]);
+  consoleState.issues.set("o/r", [{ repo: "o/r", number: 7, title: "", url: "", stage: "review", }]);
   try {
     const post = (body: unknown, h: Record<string, string> = { "x-factory-console": "1" }) => handler(path)(new Request("http://x/api/plan/merge", { method: "POST", headers: { authorization: "Basic " + btoa("factory:pw"), ...h }, body: JSON.stringify(body) }));
     const ok = { repo: "o/r", issues: [7], auto: true };
     assert.equal((await post(ok, {})).status, 403);
     assert.equal((await post({ ...ok, repo: "x/y" })).status, 400);
     assert.equal((await post({ ...ok, issues: [] })).status, 400);
-    assert.equal((await post({ ...ok, issues: [9] })).status, 409, "nicht auf der Nachtliste");
+    assert.equal((await post({ ...ok, issues: [9] })).status, 409, "keine Aufgabe der Factory");
     assert.equal(existsSync(join(dir, "automerge.json")), false);
     const r = await post(ok);
     assert.equal(r.status, 200);

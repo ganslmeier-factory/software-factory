@@ -31,6 +31,7 @@ json() { local tmp; tmp=$(mktemp "$1.XXXX"); jq --arg old "$KEY" --arg new "$NEW
 
 OLDL=$(lower "$KEY"); NEWL=$(lower "$NEW")
 move "$(dirname "$CONF")/repo-env/${OLDL/\//__}.env" "$(dirname "$CONF")/repo-env/${NEWL/\//__}.env"
+move "$DATA/suites/${OLDL/\//_}.json" "$DATA/suites/${NEWL/\//_}.json"
 move "$NIGHTLY/${OLDL/\//_}.json" "$NIGHTLY/${NEWL/\//_}.json"
 for dir in "$DATA"/*/; do
   [ -L "${dir%/}" ] && continue

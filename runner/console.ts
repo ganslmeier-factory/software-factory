@@ -15,13 +15,13 @@ import { FAMILIES, FAMILY_LABEL, configWarnings, keySpendThisMonth, openaiOf, pa
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
-import { AUTO_LABEL, AUTO_ROLES, MAX_RUNS_PER_DAY, TIME_RE, automationOf, listed, onNightList } from "./automation.ts";
-import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs } from "./automerge.ts";
-import { SPEC_TAG, setPick, stepIssues, stepPick, waitsFor, type OpenIssue } from "./picks.ts";
+import { AUTO_ROLES, MAX_RUNS_PER_DAY, automationOf, listed } from "./automation.ts";
+import { autoMergeJobs, setAutoMergeJobs } from "./automerge.ts";
 import { STUCK, nextUp, stageName, treeView, yourTurn, type Job } from "./planview.ts";
 import { LEAD_NAME, leadActive } from "./lead.ts";
 import { flagsOf, setFlag, validDay } from "./schedule.ts";
 import { stepBuilt, stepKey } from "./picks.ts";
+import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
@@ -97,7 +97,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
     if (typeof u !== "object" || u === null || Array.isArray(u)) errors.push("Automatik: ungültig");
     else {
       const a: Record<string, any> = { ...(next.automation ?? {}) };
-      const allowed = new Set(["mode", "roles", "merge", "scope", "window", "maxRunsPerDay", "maxCostPerDay", "paused", "leadRepos", "mergeRepos"]);
+      const allowed = new Set(["mode", "roles", "merge", "maxRunsPerDay", "maxCostPerDay", "paused", "leadRepos", "mergeRepos"]);
       for (const k of Object.keys(u)) if (!allowed.has(k)) errors.push(`Automatik: Feld ${k} unbekannt`);
       if ("mode" in u) { if (["auto", "individual"].includes(u.mode)) a.mode = u.mode; else errors.push("Automatik: Modus auto oder individual"); }
       if ("roles" in u) {
@@ -112,13 +112,6 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         }
       }
       if ("merge" in u) { if (["auto", "approve"].includes(u.merge)) a.merge = u.merge; else errors.push("Merge: auto oder approve"); }
-      if ("scope" in u) { if (["label", "all"].includes(u.scope)) a.scope = u.scope; else errors.push("Automatik gilt für: label oder all"); }
-      if ("window" in u) {
-        const w = u.window;
-        if (w === null) a.window = null;
-        else if (typeof w === "object" && TIME_RE.test(w.from) && TIME_RE.test(w.to) && w.from !== w.to) a.window = { from: w.from, to: w.to };
-        else errors.push("Zeitfenster: Uhrzeiten wie 22:00 und 06:00, Beginn und Ende verschieden");
-      }
       if ("maxRunsPerDay" in u) { if (int(u.maxRunsPerDay, 1, MAX_RUNS_PER_DAY)) a.maxRunsPerDay = u.maxRunsPerDay; else errors.push(`Läufe in 24 Stunden: ganze Zahl von 1 bis ${MAX_RUNS_PER_DAY}`); }
       if ("maxCostPerDay" in u) {
         if (typeof u.maxCostPerDay === "number" && Number.isFinite(u.maxCostPerDay) && u.maxCostPerDay >= 1 && u.maxCostPerDay <= 1000) a.maxCostPerDay = u.maxCostPerDay;
@@ -131,7 +124,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         else errors.push(`${label}: nur angebundene Projekte`);
       }
       // Namen aus der Zeit des Nachtbetriebs, haben keine Wirkung mehr
-      delete a.maxRunsPerNight; delete a.maxCostPerNight;
+      delete a.maxRunsPerNight; delete a.maxCostPerNight; delete a.scope; delete a.window;
       next.automation = a;
     }
   }
@@ -254,19 +247,19 @@ export function jobActivity(stream: string, n = 15) {
   return { toolCalls, edited: edited.size, steps: steps.slice(-n).reverse() };
 }
 
-// ---------- Nächtliche Testläufe ----------
+// ---------- Lange Testreihen ----------
 
 /** Älter als das ist der letzte Start eines täglichen Laufs verdächtig (Cron aus, Server war aus). */
 export const NIGHTLY_STALE_HOURS = 26;
 
 /**
- * Letzter nächtlicher Lauf je Repo aus der Status-Datei des Cronjobs, dazu die offenen Issues mit Label "nightly".
- * Ein Repo ohne Status-Datei hat keinen Nightly und erscheint nicht.
+ * Letzte lange Testreihe je Repo: von der Factory selbst (suite.ts), sonst aus der Status-Datei eines Cronjobs.
+ * Dazu die offenen Issues mit Label "nightly". Ein Repo ohne beides erscheint nicht.
  */
-export function nightlyView(dir: string, repos: string[], issues: Map<string, NightlyIssue[]>, now = Date.now()) {
+export function nightlyView(dir: string, repos: string[], issues: Map<string, NightlyIssue[]>, now = Date.now(), dataDir = "") {
   const out = [];
   for (const repo of repos) {
-    const raw = readJobFile(nightlyFile(dir, repo), 20_000);
+    const raw = (dataDir ? readJobFile(suiteFile(dataDir, repo), 20_000) : null) ?? readJobFile(nightlyFile(dir, repo), 20_000);
     if (raw === null) continue;
     let s: any = null;
     try { s = JSON.parse(raw); } catch {}
@@ -277,70 +270,16 @@ export function nightlyView(dir: string, repos: string[], issues: Map<string, Ni
     const str = (v: unknown) => typeof v === "string" ? v : "";
     const startedAt = Number.isFinite(Date.parse(str(s.startedAt))) ? str(s.startedAt) : "";
     const finishedAt = Number.isFinite(Date.parse(str(s.finishedAt))) ? str(s.finishedAt) : "";
-    const state = ["running", "passed", "failed"].includes(s.state) ? s.state : "unknown";
+    const state = ["running", "passed", "failed", "lost"].includes(s.state) ? s.state : "unknown";
     const issueUrl = /^https:\/\/github\.com\//.test(str(s.issueUrl)) ? str(s.issueUrl) : "";
     out.push({
       ...base, name: str(s.name).slice(0, 80) || "Nightly", state, startedAt, finishedAt,
       exitCode: Number.isInteger(s.exitCode) ? s.exitCode : null, summary: redact(str(s.summary).slice(0, 200)),
       issueUrl, log: str(s.log).slice(0, 200),
-      stale: !startedAt || now - Date.parse(startedAt) > NIGHTLY_STALE_HOURS * 3600_000,
+      stale: !s.onDemand && (!startedAt || now - Date.parse(startedAt) > NIGHTLY_STALE_HOURS * 3600_000),
     });
   }
   return out;
-}
-
-// ---------- Abarbeitungsplan ----------
-
-/**
- * Plan eines Repos für die Konsole: Phasen mit Fortschritt, je Schritt Link aufs Issue und, solange die Factory
- * das Issue bearbeitet, dessen aktueller Status. Der Status aus PLAN.md bleibt maßgeblich für fertig/offen.
- */
-export function projectView(repo: string, info: PlanInfo | undefined, issues: ConsoleIssue[], running: Set<string>, open?: OpenIssue[], mergeJobs = new Set<string>()) {
-  const repoUrl = `https://github.com/${repo}`;
-  if (!info || info.state !== "ok" || !info.plan) {
-    return { repo, repoUrl, state: info?.state ?? "error", error: info?.error ?? "", planUrl: "", title: "", phases: [], current: null, done: 0, total: 0 };
-  }
-  const plan = info.plan;
-  const phases = plan.phases.map((p) => ({
-    title: p.title, current: p.current, ...progress(p.steps),
-    steps: p.steps.map((s) => {
-      const refs = stepIssues(plan, s, s.status === "done" ? [] : open);
-      const live = refs.map((n) => issues.find((i) => i.repo === repo && i.number === n)).find(Boolean);
-      const busy = refs.some((n) => running.has(`${repo}#${n}`));
-      // Für die Automatik freigegeben: ein verknüpftes, offenes Factory-Issue trägt das Label "auto"
-      const auto = s.status !== "done" && refs.some((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto));
-      // Merge-Auswahl für die Nachtjobs dieses Schritts: Auto nur, wenn alle auf Auto stehen
-      const jobs = s.status === "done" ? [] : refs.filter((n) => issues.some((i) => i.repo === repo && i.number === n && i.auto && i.stage !== "done"));
-      return {
-        ...s, auto, mergeJobs: jobs, mergeAuto: jobs.length > 0 && jobs.every((n) => isAutoMergeJob(mergeJobs, repo, n)), pick: stepPick(plan, s, open, (n) => running.has(`${repo}#${n}`)), refs: refs.map((n) => ({ number: n, url: `${repoUrl}/issues/${n}` })), issueUrl: s.issue ? `${repoUrl}/issues/${s.issue}` : "",
-        live: busy ? "Läuft" : live ? stageName(live) : "",
-        liveHuman: !!live && STUCK.has(live.stage),
-      };
-    }),
-  }));
-  const current = phases.find((p) => p.current) ?? null;
-  const all = progress(info.plan.phases.flatMap((p) => p.steps));
-  return { repo, repoUrl, state: "ok", error: "", planUrl: info.url ?? `${repoUrl}/blob/HEAD/${PLAN_FILE}`, title: info.plan.title, phases, current: current?.title ?? null, ...all };
-}
-
-// ---------- Nachtliste ----------
-
-/** Issues mit Label "auto" je Repo, mit dem Plan-Schritt, der in PLAN.md auf sie verweist */
-export function nightList(issues: ConsoleIssue[], plans: Map<string, PlanInfo>, running: Set<string>, open = new Map<string, OpenIssue[]>(), label = "factory", mergeJobs = new Set<string>()) {
-  return issues.filter((i) => i.auto).map((i) => {
-    const plan = plans.get(i.repo)?.plan, others = open.get(i.repo);
-    const step = plan?.phases.flatMap((p) => p.steps).find((s) => stepIssues(plan, s, others).includes(i.number));
-    const live = running.has(`${i.repo}#${i.number}`);
-    return {
-      repo: i.repo, number: i.number, title: i.title, url: i.url, stage: i.stage,
-      stageName: live ? "Läuft" : stageName(i), running: live, human: !live && STUCK.has(i.stage),
-      // Die Spec entsteht sofort, alles andere wartet aufs Nachtfenster
-      now: i.stage === "spec" || (i.stage === "new" && !!i.needsSpec),
-      waitsFor: i.stage === "new" ? waitsFor(plan, i.number, others, label) ?? null : null,
-      step: step ? { id: step.id, text: step.text } : null,
-      mergeAuto: isAutoMergeJob(mergeJobs, i.repo, i.number), mergeNote: i.mergeNote ?? "",
-    };
-  });
 }
 
 // ---------- Zugriff ----------
@@ -474,14 +413,13 @@ async function state(cfg: Config) {
     leadName: LEAD_NAME, projects,
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
-    slots: { total: cfg.maxParallel, used: jobs.length },
+    slots: { total: cfg.maxParallel, used: jobs.length + consoleState.suites },
     running,
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: stageName(i), human: STUCK.has(i.stage) })),
     repos: cfg.repos,
-    automation: { ...a, night: consoleState.night, label: AUTO_LABEL },
-    nightList: nightList(issues, consoleState.plans, busy, consoleState.openIssues, cfg.label, mergeJobs),
-    nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues), nightlyDir: NIGHTLY_DIR,
+    automation: { ...a, night: consoleState.night },
+    nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
     stats: weekStats(metrics), flow: flowStats(metrics),
     access: {
@@ -519,37 +457,6 @@ export function openaiAccess(cfg: Config, metrics: string, now = new Date(), plu
   return parts.join(" · ") + (warn.length ? ` · Hinweis: ${warn.join("; ")}` : "");
 }
 
-// Ein Haken nach dem anderen, damit ein Doppelklick kein zweites Issue anlegt
-let picking: Promise<unknown> = Promise.resolve();
-
-/** Haken an einem Plan-Schritt setzen oder entfernen (siehe picks.ts) */
-async function pickStep(cfg: Config, body: any): Promise<{ status: number; data: unknown }> {
-  const { repo, step, on } = body ?? {};
-  if (typeof repo !== "string" || !cfg.repos.includes(repo) || typeof step !== "string" || typeof on !== "boolean") return { status: 400, data: { errors: ["Ungültige Auswahl"] } };
-  const plan = consoleState.plans.get(repo)?.plan;
-  if (!plan) return { status: 409, data: { errors: ["Der Plan ist gerade nicht lesbar, bitte gleich noch einmal versuchen"] } };
-  try {
-    const running = new Set((await listContainers()).filter((c) => c.running && c.repo === repo).map((c) => c.issue));
-    const r = await setPick(repo, plan, step, on, { gh, label: cfg.label, isRunning: (n) => running.has(n) });
-    if ("error" in r) return { status: 409, data: { errors: [r.error] } };
-    // Anzeige sofort nachziehen, der nächste Durchlauf bestätigt sie
-    const before = consoleState.issues.get(repo) ?? [];
-    consoleState.openIssues.set(repo, r.open);
-    consoleState.issues.set(repo, r.open.filter((i) => i.labels.some((l) => l.name.toLowerCase() === cfg.label.toLowerCase())).map((i) => {
-      const stage = i.labels.find((l) => l.name.startsWith("factory:"))?.name.slice("factory:".length) ?? "new";
-      const known = before.find((b) => b.number === i.number);
-      return { repo, number: i.number, title: i.title, url: i.url, stage, auto: onNightList(i), needsSpec: known ? known.needsSpec : i.body.includes(SPEC_TAG) };
-    }).sort((a, b) => a.number - b.number));
-    // Von der Nachtliste genommen: Beim nächsten Haken gilt wieder die Vorgabe des Projekts
-    setAutoMergeJobs(cfg.dataDir, repo, r.open.filter((i) => !onNightList(i)).map((i) => i.number), null);
-    console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick", repo, step, on }));
-    return { status: 200, data: { ok: true, message: r.message } };
-  } catch (e) {
-    console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:pick-error", repo, step, error: String(e).slice(0, 300) }));
-    return { status: 502, data: { errors: [`GitHub hat die Änderung nicht angenommen: ${redact(String(e)).slice(0, 200)}`] } };
-  }
-}
-
 /** Fahne „zeitlich wichtig“ an einem Plan-Schritt setzen, mit oder ohne Wunschtermin, oder entfernen */
 function flagStep(cfg: Config, body: any): { status: number; data: unknown } {
   const { repo, step, on, due = "" } = body ?? {};
@@ -564,14 +471,14 @@ function flagStep(cfg: Config, body: any): { status: number; data: unknown } {
   return { status: 200, data: { ok: true, message: on ? `${step} ist dir zeitlich wichtig${due ? `, Wunschtermin ${due.split("-").reverse().join(".")}` : ""}. Das gilt ab dem nächsten freien Platz.` : `${step} ist nicht mehr als wichtig markiert.` } };
 }
 
-/** Merge-Auswahl für Nachtjobs: Auto oder manuelles Review. Wirkt nur, wenn auch der Merge im Betrieb auf Automatik steht. */
+/** Merge-Auswahl je Aufgabe: Auto oder manuelles Review. Wirkt nur, wenn auch der Merge im Betrieb auf Automatik steht. */
 function chooseMerge(cfg: Config, body: any): { status: number; data: unknown } {
   const { repo, issues, auto } = body ?? {};
   if (typeof repo !== "string" || !cfg.repos.includes(repo) || typeof auto !== "boolean"
     || !Array.isArray(issues) || !issues.length || issues.length > 50 || !issues.every((n) => Number.isInteger(n) && n > 0)) return { status: 400, data: { errors: ["Ungültige Auswahl"] } };
   const known = consoleState.issues.get(repo) ?? [];
-  const missing = issues.find((n) => !known.some((i) => i.number === n && i.auto));
-  if (missing) return { status: 409, data: { errors: [`#${missing} steht nicht auf der Nachtliste`] } };
+  const missing = issues.find((n) => !known.some((i) => i.number === n));
+  if (missing) return { status: 409, data: { errors: [`#${missing} ist gerade keine Aufgabe der Factory`] } };
   setAutoMergeJobs(cfg.dataDir, repo, issues, auto);
   console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:merge-choice", repo, issues, auto }));
   const names = issues.map((n) => `#${n}`).join(", "), on = automationOf(cfg).merge === "auto";
@@ -682,15 +589,6 @@ function handle(path: string) {
       let body: unknown;
       try { body = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
       const { status, data } = chooseMerge(cfg, body);
-      return json(data, status);
-    }
-    if (req.method === "POST" && url.pathname === "/api/plan/pick") {
-      if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
-      let body: unknown;
-      try { body = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
-      const run = picking.then(() => pickStep(cfg, body));
-      picking = run.catch(() => {});
-      const { status, data } = await run;
       return json(data, status);
     }
     return new Response("Nicht gefunden", { status: 404 });

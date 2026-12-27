@@ -239,13 +239,12 @@ test("Konsole: kaputte config.json gibt 500 mit Hinweis statt Absturz", async ()
 
 test("Konsole: Automatik wird geprüft und mit dem Bestand zusammengeführt", () => {
   const cur = { ...base, automation: { mode: "individual", roles: { check: "auto" }, paused: false } };
-  const ok = applyConfigUpdate(cur, { automation: { roles: { design: "auto" }, window: { from: "23:00", to: "05:30" }, maxRunsPerDay: 5, maxCostPerDay: 12.5 } });
+  const ok = applyConfigUpdate(cur, { automation: { roles: { design: "auto" }, maxRunsPerDay: 5, maxCostPerDay: 12.5 } });
   assert.deepEqual(ok.errors, []);
-  assert.deepEqual(ok.config.automation, { mode: "individual", roles: { check: "auto", design: "auto" }, paused: false, window: { from: "23:00", to: "05:30" }, maxRunsPerDay: 5, maxCostPerDay: 12.5 });
-  const old = { ...base, automation: { maxRunsPerNight: 200, maxCostPerNight: 500 } };
+  assert.deepEqual(ok.config.automation, { mode: "individual", roles: { check: "auto", design: "auto" }, paused: false, maxRunsPerDay: 5, maxCostPerDay: 12.5 });
+  const old = { ...base, automation: { maxRunsPerNight: 200, maxCostPerNight: 500, scope: "label", window: null } };
   assert.deepEqual(applyConfigUpdate(old, { automation: { paused: false } }).config.automation, { paused: false }, "alte Namen verschwinden beim Speichern");
   assert.equal(applyConfigUpdate(cur, { automation: { paused: true } }).config.automation.paused, true);
-  assert.equal(applyConfigUpdate(cur, { automation: { window: null } }).config.automation.window, null);
   const bad = applyConfigUpdate(cur, { automation: { mode: "yolo", roles: { merge: "auto", build: "ja" }, window: { from: "22:00", to: "22:00" }, maxRunsPerDay: 0, maxCostPerDay: "viel", paused: "ja", merge: "ja", deploy: true } });
   assert.equal(bad.errors.length, 9, bad.errors.join(" | "));
 });
@@ -259,23 +258,6 @@ test("Konsole: Läufe in 24 Stunden bis zur Obergrenze, auch im Eingabefeld", as
   assert.deepEqual(set(MAX_RUNS_PER_DAY).errors, []);
   assert.match(set(MAX_RUNS_PER_DAY + 1).errors.join(), new RegExp(`1 bis ${MAX_RUNS_PER_DAY}$`));
   assert.ok(PAGE.includes(`id="a-runs" min="1" max="${MAX_RUNS_PER_DAY}"`));
-});
-
-test("Konsole: Nachtliste zeigt Issues mit Label auto samt Plan-Schritt", async () => {
-  const { nightList } = await import("./console.ts");
-  const plan = parsePlan("# P\n## S0 (aktuell)\n- [ ] L8 Ansage außerhalb der Sprechzeit #34\n");
-  const issues = [
-    { repo: "a/b", number: 34, title: "Ansage", url: "u34", stage: "approved", auto: true },
-    { repo: "a/b", number: 35, title: "Ohne Schritt", url: "u35", stage: "question", auto: true },
-    { repo: "a/b", number: 36, title: "Normal", url: "u36", stage: "new" },
-  ];
-  const list = nightList(issues, new Map([["a/b", { state: "ok", plan, checkedAt: "" }]]) as any, new Set(["a/b#34"]));
-  assert.equal(list.length, 2);
-  assert.deepEqual(list[0].step, { id: "L8", text: "L8 Ansage außerhalb der Sprechzeit" });
-  assert.equal(list[0].running, true);
-  assert.equal(list[0].stageName, "Läuft");
-  assert.equal(list[1].step, null);
-  assert.equal(list[1].human, true);
 });
 
 test("Konsole: Skript der Seite ist gültiges JavaScript", async () => {

@@ -1,7 +1,7 @@
 // Software Factory – Automerge
 // Mergt Umsetzungs-PRs der Factory ohne den Menschen. Dafür müssen zwei Schalter auf Auto stehen:
 //   1. Betrieb: automation.merge = "auto" (hat Vorrang, Vorgabe "approve")
-//   2. der Nachtjob selbst: Auswahl in der Nachtliste, gespeichert in <dataDir>/automerge.json (Vorgabe: manuelles Review)
+//   2. die Aufgabe selbst: Auswahl am Block im Plan, gespeichert in <dataDir>/automerge.json (Vorgabe: manuelles Review)
 // Beide setzt nur der Mensch in der Konsole. Die Auswahl liegt deshalb beim Runner und nicht als Label auf GitHub,
 // wo sie auch ein Agent im Job-Container setzen könnte.
 //
@@ -14,7 +14,7 @@ import { SPEC_DIR_RE } from "./specdir.ts";
 
 type Gh = (args: string[], input?: string) => Promise<string>;
 
-// ---------- Auswahl je Nachtjob ----------
+// ---------- Auswahl je Aufgabe ----------
 
 const file = (dataDir: string) => join(dataDir, "automerge.json");
 const jobKey = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;

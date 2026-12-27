@@ -182,8 +182,8 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
   </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Zählt erst Aufgaben, die nach dem Update gemergt wurden.</p></div>
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
   <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
-  <div class="card" id="c-nightly"><p class="eyebrow">Nightly-Tests</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
-  <p class="hint">Nächtliche Testläufe per Cron auf diesem Server. Schlägt ein Lauf fehl, legt er ein Issue mit Label <span class="mono">nightly</span> an. Rot markierte Zeit: seit über 26 Stunden kein Start mehr.</p></div>
+  <div class="card" id="c-nightly"><p class="eyebrow">Volle Testreihe</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
+  <p class="hint">Läuft auf einem freien Platz, wenn sich der Hauptstand geändert hat, höchstens einmal am Tag, und immer vor einem Abnahme-Schritt. Einen Fehler klärt ${LEAD_NAME} im angelegten Issue.</p></div>
 </section>
 <section id="zugaenge" hidden>
   <div class="card"><table><tbody id="t-access"></tbody></table>
@@ -318,12 +318,12 @@ async function loadState(){
         +'<td class="mono" title="Start '+esc(clock(a.startedAt))+'">'+(live?ago(a.startedAt):dur(Math.round((Date.parse(a.finishedAt||a.updatedAt)-Date.parse(a.startedAt))/1000))+'<div class="muted">'+esc(clock(a.finishedAt||a.updatedAt))+'</div>')+'</td></tr>';};
     const acts=[...s.activities.running,...s.activities.recent];
     $("#t-act").innerHTML=acts.length?acts.map(act).join(""):'<tr><td class="empty" colspan="4">'+(s.activities.enabled?'Gerade nichts gemeldet.':'Noch nicht eingerichtet: <span class="mono">sudo ./scripts/activity-token.sh</span> auf diesem Server.')+'</td></tr>';
-    const NRES={passed:["Bestanden","run"],failed:["Fehlgeschlagen","err"],running:["Läuft","you"],unknown:["Unbekannt",""]};
+    const NRES={passed:["Bestanden","run"],failed:["Fehlgeschlagen","err"],running:["Läuft","you"],lost:["Abgebrochen, startet neu","you"],unknown:["Unbekannt",""]};
     $("#t-nightly").innerHTML=(s.nightly||[]).map((n)=>{const [label,cls]=NRES[n.state]||NRES.unknown,dauer=n.startedAt&&n.finishedAt?dur(Math.round((Date.parse(n.finishedAt)-Date.parse(n.startedAt))/1000)):"";
       return '<tr><td><span class="dot '+cls+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(n.repo.split("/")[1])+'</strong><div class="muted">'+esc(n.name)+'</div></td>'
         +'<td><span class="pill">'+esc(label)+'</span>'+(n.summary?'<div class="muted mono" style="font-size:13px">'+esc(n.summary)+'</div>':'')+(n.issueUrl?'<div><a href="'+esc(n.issueUrl)+'" target="_blank" rel="noopener">Issue dieses Laufs</a></div>':'')+'</td>'
         +'<td class="mono'+(n.stale?" warn":"")+'" title="'+esc(n.log?"Log: "+n.log:"")+'">'+(n.startedAt?esc(clock(n.finishedAt||n.startedAt)):"–")+(dauer?'<div class="muted">'+dauer+'</div>':'')+(n.stale?'<div>überfällig</div>':'')+'</td>'
-        +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("")||'<tr><td class="empty" colspan="4">Noch kein Lauf erfasst. Der Cronjob schreibt seinen Stand nach <span class="mono">'+esc(s.nightlyDir||"")+'/&lt;owner&gt;_&lt;repo&gt;.json</span>, sobald er mit dem aktuellen Skript läuft.</td></tr>';
+        +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("")||'<tr><td class="empty" colspan="4">Noch kein Lauf erfasst. Den Befehl nennt das Projekt in <span class="mono">.factory/setup.json</span> unter <span class="mono">suite</span>.</td></tr>';
     $("#u-runs").textContent="Zuletzt "+(n.runs||0)+(n.running?", dazu "+n.running+" laufend":"");$("#u-cost").textContent="Zuletzt "+money(n.costUsd)+", rechnerisch";
     const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
     $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
@@ -386,7 +386,7 @@ function syncAuto(){const all=$('input[name="a-mode"]:checked')?.value==="auto";
     t.classList.toggle("off",all);ins.forEach((i)=>i.disabled=all);});}
 document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.addEventListener("change",syncAuto));
 $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode"]:checked')?.value||"individual";
-  const automation={mode,merge:$("#a-merge").checked?"auto":"approve",window:null,maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value,
+  const automation={mode,merge:$("#a-merge").checked?"auto":"approve",maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value,
     leadRepos:[...document.querySelectorAll("[data-lead]:checked")].map((c)=>c.dataset.lead),mergeRepos:[...document.querySelectorAll("[data-mdef]:checked")].map((c)=>c.dataset.mdef)};
   if(mode==="individual"){automation.roles={};for(const [k] of AROLES)automation.roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";}
   save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value},$("#m-auto"),ev.currentTarget);});
