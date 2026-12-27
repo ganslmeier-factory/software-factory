@@ -16,6 +16,10 @@ RUN apt-get update -qq \
 RUN npm install -g playwright@1.65.0 && npm cache clean --force
 ENV NODE_PATH=/usr/lib/node_modules
 
+# Codex CLI von OpenAI als zweiter Agent (OpenAI-Modelle pro Rolle). Version kommt von scripts/build-image.sh.
+ARG CODEX_VERSION=latest
+RUN npm install -g "@openai/codex@$CODEX_VERSION" && npm cache clean --force
+
 # Factory-Werkzeuge, Playbook und Workflow
 COPY image/bin/ /usr/local/bin/
 COPY image/entrypoint.sh /factory/entrypoint.sh

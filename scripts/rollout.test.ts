@@ -32,6 +32,7 @@ test("Rollout: holt den Stand, baut mit neuester Claude-Code-Version, startet de
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.log, /^git pull --ff-only/);
   assert.match(r.log, /--build-arg CLAUDE_CODE_VERSION=2\.1\.360 /);
+  assert.match(r.log, /--build-arg CODEX_VERSION=2\.1\.360 /);
   assert.match(r.log, /systemctl restart software-factory/);
   assert.match(r.stdout, /2\.1\.347 → 2\.1\.360/);
 });
@@ -47,6 +48,7 @@ test("Rollout: Erstinstallation ohne Image und ohne Versionsabfrage nimmt latest
   const r = run({ FAIL_CURL: "1" }, "");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.log, /CLAUDE_CODE_VERSION=latest /);
+  assert.match(r.log, /CODEX_VERSION=latest /);
 });
 
 test("Rollout: schlägt der Bau fehl, wird der Dienst nicht neu gestartet", () => {
