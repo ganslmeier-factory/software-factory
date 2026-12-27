@@ -133,6 +133,8 @@ test("Nachtliste: Teil-Issues eines Schritts warten aufeinander", () => {
 test("Spec: Pull Request darf nur Spec-Ordner und PLAN.md ändern und das Issue nicht schließen", () => {
   const f = ".kiro/specs/abschluss/requirements.md";
   assert.deepEqual(checkSpecFiles([f, "PLAN.md", ".kiro/specs/abschluss/assets/a.png"], "Gehört zu #92", 92), { path: f });
+  const neu = ".DTG-Factory/specs/abschluss/requirements.md";
+  assert.deepEqual(checkSpecFiles([neu, "PLAN.md"], "Gehört zu #92", 92), { path: neu });
   assert.match(checkSpecFiles(["PLAN.md"], "", 92).problem!, /keine/);
   assert.match(checkSpecFiles([f, "src/a.ts"], "", 92).problem!, /src\/a\.ts/);
   assert.match(checkSpecFiles([f], "Closes #92", 92).problem!, /schließen/);

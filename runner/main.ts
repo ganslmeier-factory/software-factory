@@ -17,6 +17,7 @@ import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./aut
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { SPEC_TAG, fetchOpenIssues, waitsFor, type OpenIssue } from "./picks.ts";
+import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 
 export type Config = {
   repos: string[];
@@ -634,8 +635,9 @@ async function checkDesign(repo: string, issue: number, reportedSha?: string): P
   return { sha: head };
 }
 
+const DESIGN_FILE_RE = new RegExp(`^${SPEC_DIR_RE}/specs/[^/]+/design\\.md$`);
 /** Hat die Umsetzung seit dem Architektur-Commit eine design.md geändert? */
-export const designFilesIn = (files: string[]) => files.map((f) => f.trim()).filter((f) => /^\.kiro\/specs\/[^/]+\/design\.md$/.test(f));
+export const designFilesIn = (files: string[]) => files.map((f) => f.trim()).filter((f) => DESIGN_FILE_RE.test(f));
 
 /**
  * design.md-Dateien, die der Bau selbst geändert hat. `sinceDesign` = Dateien zwischen Architektur-Commit und Branch-Stand,
@@ -648,6 +650,9 @@ export function changedDesignFiles(sinceDesign: string[], inPr: string[] | null)
   const removed = sinceDesign.filter((f) => f.startsWith("removed ")).map((f) => f.slice("removed ".length));
   return [...designFilesIn(removed), ...designFilesIn(sinceDesign).filter((f) => !own || own.has(f))];
 }
+
+/** Was nur der Mensch ändert: requirements.md und Steering */
+const CONTRACT_FILE_RE = new RegExp(`^${SPEC_DIR_RE}/(specs/[^/]+/requirements|steering/[^/]+)\\.md$`);
 
 /** Nach einem Bau-Lauf: Sind die Pflicht-Checks auf genau dem gepushten Stand grün und ist die Spec unverändert? */
 async function checkBuild(repo: string, issue: number, dir: string, prUrl?: string, designSha?: string): Promise<string | null> {
@@ -663,7 +668,7 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   if (prUrl) {
     try {
       prFiles = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
-      const spec = prFiles.find((f) => /^\.kiro\/(specs\/[^/]+\/requirements|steering\/[^/]+)\.md$/.test(f.trim()));
+      const spec = prFiles.find((f) => CONTRACT_FILE_RE.test(f.trim()));
       if (spec) return `Der Pull Request ändert die Spec \`${spec.trim()}\`. Die Spec ist der Vertrag und darf nur vom Menschen geändert werden.`;
     } catch {}
   }
@@ -677,12 +682,12 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
   return null;
 }
 
-const SPEC_FILE_RE = /^\.kiro\/specs\/[^/]+\/requirements\.md$/;
+const SPEC_FILE_RE = new RegExp(`^${SPEC_DIR_RE}/specs/[^/]+/requirements\\.md$`);
 
 /** Offener oder gemergter Spec-PR: Pfad der requirements.md und was daran nicht passt */
 export function checkSpecFiles(files: string[], body: string, issue: number): { path?: string; problem?: string } {
   const path = files.find((f) => SPEC_FILE_RE.test(f));
-  if (!path) return { problem: "Der Pull Request enthält keine `.kiro/specs/<feature>/requirements.md`." };
+  if (!path) return { problem: `Der Pull Request enthält keine \`${SPEC_DIRS[0]}/specs/<feature>/requirements.md\` (in älteren Projekten unter \`${SPEC_DIRS[1]}/\`).` };
   const other = files.find((f) => f !== PLAN_FILE && !f.startsWith(path.slice(0, -"requirements.md".length)));
   if (other) return { path, problem: `Der Pull Request für die Spec ändert auch \`${other}\`. Erlaubt sind nur der Spec-Ordner und \`${PLAN_FILE}\`.` };
   // Sonst schlösse der Merge der Spec das Issue, bevor etwas gebaut ist

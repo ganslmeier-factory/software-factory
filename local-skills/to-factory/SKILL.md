@@ -1,6 +1,6 @@
 ---
 name: to-factory
-description: Hand a finished requirements.md (.kiro/specs/<feature>/) to the Software Factory by creating a GitHub issue with the factory label. Use after /kiro-spec, once the spec is committed and pushed.
+description: Hand a finished requirements.md (.DTG-Factory/specs/<feature>/) to the Software Factory by creating a GitHub issue with the factory label. Use after /kiro-spec, once the spec is committed and pushed.
 argument-hint: "feature name"
 user-invocable: true
 disable-model-invocation: true
@@ -8,13 +8,15 @@ disable-model-invocation: true
 
 # An die Software Factory übergeben
 
+**Ordner:** Neue Projekte nutzen `.DTG-Factory/`. Gibt es im Repo schon einen Ordner `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`, mit demselben Aufbau. Nie beide nebeneinander anlegen, nicht ungefragt umbenennen.
+
 ## Schritte
 
-1. **Spec finden:** `.kiro/specs/<feature>/requirements.md`. Fehlt sie: „Für <feature> gibt es noch keine Anforderungen. Erst `/kiro-spec <feature>` oder, mit einer Vorlage, `/kiro-from <url> <feature>`." und aufhören. Ohne Argument: Ordner unter `.kiro/specs/` ohne `design.md` auflisten und fragen, welcher gemeint ist.
+1. **Spec finden:** `.DTG-Factory/specs/<feature>/requirements.md`. Fehlt sie: „Für <feature> gibt es noch keine Anforderungen. Erst `/kiro-spec <feature>` oder, mit einer Vorlage, `/kiro-from <url> <feature>`." und aufhören. Ohne Argument: Ordner unter `.DTG-Factory/specs/` ohne `design.md` auflisten und fragen, welcher gemeint ist.
 
 2. **Liegt sie auf GitHub?** Die Factory liest vom Standard-Branch.
    - Standard-Branch: `gh repo view --json defaultBranchRef --jq .defaultBranchRef.name`
-   - `git fetch origin`, dann `git diff --quiet origin/<standard-branch> -- .kiro/`
+   - `git fetch origin`, dann `git diff --quiet origin/<standard-branch> -- .DTG-Factory/`
    - Ist etwas nicht committet oder nicht gepusht: sagen, was fehlt, und fragen, ob du committen und pushen sollst. Nicht ungefragt pushen.
 
 3. **Doppelte Übergabe vermeiden:** `gh issue list --label factory --state open --search "<feature> in:title" --json number,title`. Gibt es schon ein offenes Issue: Link zeigen und aufhören.
@@ -24,7 +26,7 @@ disable-model-invocation: true
    - Label: `factory`
    - Text:
      ```
-     Spec: .kiro/specs/<feature>/requirements.md
+     Spec: .DTG-Factory/specs/<feature>/requirements.md
 
      <Einleitung aus requirements.md, ein bis zwei Sätze>
 

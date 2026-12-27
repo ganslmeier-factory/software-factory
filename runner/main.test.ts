@@ -281,6 +281,7 @@ test("Label design-ok wird erkannt", () => {
 test("Nur design.md im Spec-Ordner zählt als Design-Datei", () => {
   assert.deepEqual(designFilesIn(["src/a.ts", ".kiro/specs/kursanzeige/design.md", ".kiro/specs/kursanzeige/tasks.md", "docs/design.md", ""]),
     [".kiro/specs/kursanzeige/design.md"]);
+  assert.deepEqual(designFilesIn([".DTG-Factory/specs/kursanzeige/design.md", "xDTG-Factory/specs/kursanzeige/design.md"]), [".DTG-Factory/specs/kursanzeige/design.md"]);
 });
 
 test("Eine design.md aus dem Standard-Branch zählt nicht als Änderung des Baus", () => {
@@ -357,7 +358,7 @@ test("Umsetzung, die den Standard-Branch mit fremder design.md gemergt hat, geht
 
 test("Bau, der requirements.md oder Steering-Dateien ändert, gilt nicht als gebaut", async () => {
   const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
-  for (const f of [".kiro/specs/kursanzeige/requirements.md", ".kiro/steering/tech.md"]) {
+  for (const f of [".kiro/specs/kursanzeige/requirements.md", ".kiro/steering/tech.md", ".DTG-Factory/specs/kursanzeige/requirements.md", ".DTG-Factory/steering/tech.md"]) {
     prDiff = `src/a.ts\n${f}\n`;
     const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() });
     assert.equal(r.metric.status, "failed", f);

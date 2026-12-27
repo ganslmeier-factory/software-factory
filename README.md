@@ -44,8 +44,8 @@ Eigener Docker-Container pro Issue
 - **Runner** (`runner/`): kleiner Dienst auf dem Server. Holt Issues, startet Container, setzt Labels und Board-Status. Schreibt selbst keinen Code.
 - **Job-Image** (`image/`): Claude Code, GitHub CLI, git, Node und Chromium (für Tests und Screenshots).
 - **Playbook** (`playbooks/factory.md`): die festen Regeln für jeden Lauf. Stages melden, bei Unklarheit fragen statt raten, Pflicht-Checks, nie selbst mergen.
-- **Workflow** (`workflows/kiro/`): Spec-Driven nach dem Muster von Kiro. Pro Feature `.kiro/specs/<feature>/` mit `requirements.md` (Mensch), `design.md` und `tasks.md` (Factory); projektweiter Kontext in `.kiro/steering/`. Siehe [workflow.md](workflows/kiro/workflow.md).
-- **Stack-Packs** (`workflows/kiro/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `.kiro/steering/tech.md` des Projekts.
+- **Workflow** (`workflows/kiro/`): Spec-Driven nach dem Muster von Kiro. Pro Feature `.DTG-Factory/specs/<feature>/` mit `requirements.md` (Mensch), `design.md` und `tasks.md` (Factory); projektweiter Kontext in `.DTG-Factory/steering/`. Projekte, die schon `.kiro/` haben, behalten diesen Ordner. Siehe [workflow.md](workflows/kiro/workflow.md).
+- **Stack-Packs** (`workflows/kiro/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `.DTG-Factory/steering/tech.md` des Projekts.
 - **Lokale Skills** (`local-skills/`): `kiro-init` (Steering-Dateien und Grundgerüst), `kiro-spec` (Anforderungen im Interview), `to-factory` (an die Factory übergeben), optional `kiro-from` (Spec aus einer bestehenden Website oder App, mit [Craft Anything](https://github.com/storytold/craft-anything) falls installiert, nur Clean-Room-Erfassung, kein Nachbau). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 
@@ -140,7 +140,7 @@ Tests für Runner und Konsole: `node --test runner/*.test.ts scripts/*.test.ts` 
 
 ## Erweiterungen in diesem Fork (ganslmeier-factory)
 
-**Spec-Driven nach Kiro.** Anforderungen in EARS (`WENN … DANN SOLL …`), nummeriert 1.1, 1.2 …; Design und Aufgabenplan schreibt die Factory; die Umsetzung hakt `tasks.md` Aufgabe für Aufgabe ab, sodass der Fortschritt in der Datei sichtbar ist. Der Runner lehnt einen Bau ab, der `requirements.md` oder `.kiro/steering/` ändert.
+**Spec-Driven nach Kiro.** Anforderungen in EARS (`WENN … DANN SOLL …`), nummeriert 1.1, 1.2 …; Design und Aufgabenplan schreibt die Factory; die Umsetzung hakt `tasks.md` Aufgabe für Aufgabe ab, sodass der Fortschritt in der Datei sichtbar ist. Der Runner lehnt einen Bau ab, der `requirements.md` oder `.DTG-Factory/steering/` ändert.
 
 **Design als eigener Lauf.** Nach der Freigabe schreibt ein eigener Container `design.md` und `tasks.md`, committet und endet. Die Umsetzung läuft danach in einem neuen Container und darf `design.md` nicht ändern.
 
@@ -237,7 +237,7 @@ Ist die Factory nicht erreichbar, läuft die Arbeit unverändert weiter. Bleibt 
 | Automatik | Review | du |
 | Automatik | Auto | Factory |
 
-Dazu muss die Abnahme bestanden und `factory-verify` in der Abnahme auf genau diesem Commit grün sein, GitHub-Checks (falls vorhanden) grün, kein Konflikt, keine verlangten Änderungen im Review und kein unbeantworteter Kommentar im Issue. Ändert der PR `requirements.md`, `.kiro/steering/` oder `.github/workflows/`, oder könnte ein Merge ein Deployment auslösen (Deployments auf GitHub oder ein passender Workflow), bleibt er bei dir. Den Grund schreibt die Factory an den PR. Ein Urteil „Bitte genau prüfen“ im PR-Text hält Automerge nicht auf. Zeitfenster und Not-Aus gelten auch für den Merge, und das nächste Teil-Issue startet nur, solange Läufe- und Kostenbremse es zulassen. Grenze: Die Checks liefen auf dem Branch, nicht auf dem Ergebnis des Merges. Zwei parallel gebaute PRs, die sich inhaltlich widersprechen, ohne dass Git einen Konflikt sieht, fallen erst danach auf.
+Dazu muss die Abnahme bestanden und `factory-verify` in der Abnahme auf genau diesem Commit grün sein, GitHub-Checks (falls vorhanden) grün, kein Konflikt, keine verlangten Änderungen im Review und kein unbeantworteter Kommentar im Issue. Ändert der PR `requirements.md`, `.DTG-Factory/steering/` oder `.github/workflows/`, oder könnte ein Merge ein Deployment auslösen (Deployments auf GitHub oder ein passender Workflow), bleibt er bei dir. Den Grund schreibt die Factory an den PR. Ein Urteil „Bitte genau prüfen“ im PR-Text hält Automerge nicht auf. Zeitfenster und Not-Aus gelten auch für den Merge, und das nächste Teil-Issue startet nur, solange Läufe- und Kostenbremse es zulassen. Grenze: Die Checks liefen auf dem Branch, nicht auf dem Ergebnis des Merges. Zwei parallel gebaute PRs, die sich inhaltlich widersprechen, ohne dass Git einen Konflikt sieht, fallen erst danach auf.
 
 Die Auswahl je Job liegt auf dem Server (`automerge.json` im Datenordner), nicht als Label auf GitHub. So kann sie kein Agent setzen.
 

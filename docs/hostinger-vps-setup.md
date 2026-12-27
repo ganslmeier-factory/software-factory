@@ -172,7 +172,7 @@ Das Skript erledigt drei Dinge auf einmal:
 Dann im neuen Projektordner:
 
 1. Leg eine kurze Projektbeschreibung als `docs/briefing.md` ab: Was soll entstehen, für wen, was ist wichtig?
-2. Starte Claude Code und führe `/kiro-init` aus. Claude stellt dir Fragen und legt daraus die Steering-Dateien unter `.kiro/steering/` an, inklusive `.factory/setup.json` mit den Befehlen für Installation, Start und Prüfungen.
+2. Starte Claude Code und führe `/kiro-init` aus. Claude stellt dir Fragen und legt daraus die Steering-Dateien unter `.DTG-Factory/steering/` an, inklusive `.factory/setup.json` mit den Befehlen für Installation, Start und Prüfungen.
 3. Prüf das Ergebnis und push es.
 
 ### Bestehendes Repo
@@ -190,7 +190,7 @@ Für jedes weitere Projekt wiederholst du einfach einen der beiden Wege. Alle Re
 
 ## 9. Die erste Aufgabe übergeben
 
-1. In Claude Code: `/kiro-spec`. Claude arbeitet die Anforderungen im Interview mit dir aus und legt sie unter `.kiro/specs/<feature>/requirements.md` ab.
+1. In Claude Code: `/kiro-spec`. Claude arbeitet die Anforderungen im Interview mit dir aus und legt sie unter `.DTG-Factory/specs/<feature>/requirements.md` ab.
 2. Lies die Spec durch. **Die Spec ist der Vertrag:** Die Factory entwickelt genau das, was drinsteht, und ändert sie nie.
 3. Commit und push.
 4. `/to-factory`. Das legt ein GitHub Issue mit dem Label `factory` an, das auf die Spec zeigt.

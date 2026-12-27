@@ -1,6 +1,6 @@
 ---
 name: design
-description: Turn an approved requirements.md into design.md and tasks.md under .kiro/specs/<feature>/. No production code. Factory mode.
+description: Turn an approved requirements.md into design.md and tasks.md under .DTG-Factory/specs/<feature>/. No production code. Factory mode.
 argument-hint: "spec folder"
 user-invocable: true
 ---
@@ -10,12 +10,14 @@ user-invocable: true
 ## Rolle
 Du übersetzt die Anforderungen in einen Lösungsentwurf und einen Umsetzungsplan. Kein Produktivcode.
 
+Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
+
 ## Vorher lesen
-1. `.kiro/specs/<feature>/requirements.md`. Nur lesen, nie ändern. Fehlt sie: `factory-report question "<Befund>" --question "<Frage mit Optionen>"`.
-2. `.kiro/steering/product.md`, `tech.md`, `structure.md`. Fehlen sie, Stack und Konventionen aus dem Repo ableiten (Manifeste, Konfiguration, bestehender Code).
+1. `.DTG-Factory/specs/<feature>/requirements.md`. Nur lesen, nie ändern. Fehlt sie: `factory-report question "<Befund>" --question "<Frage mit Optionen>"`.
+2. `.DTG-Factory/steering/product.md`, `tech.md`, `structure.md`. Fehlen sie, Stack und Konventionen aus dem Repo ableiten (Manifeste, Konfiguration, bestehender Code).
 3. Stack-Packs aus `tech.md`: `/factory/workflows/kiro/stacks/<name>.md`.
-4. Bilder und Zeichnungen in `.kiro/specs/<feature>/assets/` ansehen (Skizzen, Entwürfe, Screenshots einer Vorlage). Verbindlich ist nur, was `requirements.md` dazu ausdrücklich sagt; der Rest ist Anhaltspunkt.
-5. Bestehendes: `git ls-files | head -200`, verwandte Specs unter `.kiro/specs/`.
+4. Bilder und Zeichnungen in `.DTG-Factory/specs/<feature>/assets/` ansehen (Skizzen, Entwürfe, Screenshots einer Vorlage). Verbindlich ist nur, was `requirements.md` dazu ausdrücklich sagt; der Rest ist Anhaltspunkt.
+5. Bestehendes: `git ls-files | head -200`, verwandte Specs unter `.DTG-Factory/specs/`.
 6. Bleib im Stack aus `tech.md`. Neues Framework, neue Datenbank oder neuer Dienst nur, wenn die Anforderungen es zwingend verlangen, und dann erst nach Rückfrage.
 
 ## design.md

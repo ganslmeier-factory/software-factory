@@ -1,6 +1,6 @@
 # Stack-Pack: Next.js (App Router) + Tailwind + shadcn/ui
 
-Gilt, wenn `.kiro/steering/tech.md` unter „Stack-Packs" `nextjs` nennt.
+Gilt, wenn `.DTG-Factory/steering/tech.md` unter „Stack-Packs" `nextjs` nennt.
 
 ## Struktur
 - Seiten und Layouts in `src/app/`, Route Handlers in `src/app/api/<name>/route.ts`

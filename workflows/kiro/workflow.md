@@ -6,7 +6,7 @@ Der Mensch schreibt die Anforderungen, die Factory schreibt Design und Aufgaben 
 ## Ablage im Projekt-Repo
 
 ```
-.kiro/
+.DTG-Factory/
   steering/                      projektweiter Kontext, gilt für jedes Feature
     product.md                   Zweck, Zielgruppe, Ziele, Nicht-Ziele
     tech.md                      Stack, Bibliotheken, Befehle, Randbedingungen (auch Hardware)
@@ -19,7 +19,9 @@ Der Mensch schreibt die Anforderungen, die Factory schreibt Design und Aufgaben 
 .factory/setup.json              install, dev, checks
 ```
 
-`requirements.md` und `.kiro/steering/` ändert nur der Mensch. Die Factory liest sie.
+`requirements.md` und `.DTG-Factory/steering/` ändert nur der Mensch. Die Factory liest sie.
+
+**Ordner:** Neue Projekte nutzen `.DTG-Factory/`. Gibt es im Repo schon einen Ordner `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`, mit demselben Aufbau. Nie beide nebeneinander anlegen, nicht ungefragt umbenennen.
 
 ## EARS-Muster für Abnahmekriterien
 
@@ -37,7 +39,7 @@ Kriterien sind nummeriert: Anforderung 2, Kriterium 2.3.
 ## Phasen in der Factory
 
 - **Prüfung** (kurzer Lauf, baut nichts)
-  - `requirements.md` vorhanden, jedes Kriterium prüfbar, widerspruchsfrei, passend zu `.kiro/steering/`?
+  - `requirements.md` vorhanden, jedes Kriterium prüfbar, widerspruchsfrei, passend zu `.DTG-Factory/steering/`?
   - Bei Freigabe: Testszenarien für die Abnahme nach `/scenarios/scenarios.md` (außerhalb des Repos)
   - Ergebnis: Freigegeben, Rückfrage oder Abgelehnt
 - **Design** (eigener Lauf) → Skill `design` → `design.md` + `tasks.md` in einem Commit
@@ -49,8 +51,8 @@ Status auf dem Board: Neu → In Prüfung → Freigegeben → Design → (Design
 
 ## Bugs
 
-Kein Spec-Ordner nötig. Das Issue beschreibt Ist und Soll. Design-Lauf: Fehler reproduzieren, roten Test schreiben, kurze `tasks.md` unter `.kiro/specs/bug-<issue-nr>/`.
+Kein Spec-Ordner nötig. Das Issue beschreibt Ist und Soll. Design-Lauf: Fehler reproduzieren, roten Test schreiben, kurze `tasks.md` unter `.DTG-Factory/specs/bug-<issue-nr>/`.
 
 ## Stack-Packs
 
-Steht in `.kiro/steering/tech.md` unter „Stack-Packs" ein Name, gelten zusätzlich die Regeln aus `/factory/workflows/kiro/stacks/<name>.md`.
+Steht in `.DTG-Factory/steering/tech.md` unter „Stack-Packs" ein Name, gelten zusätzlich die Regeln aus `/factory/workflows/kiro/stacks/<name>.md`.
