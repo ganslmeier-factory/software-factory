@@ -15,6 +15,8 @@ import {
 } from "./automation.ts";
 import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
+import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
+import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
@@ -120,8 +122,10 @@ export const consoleState = {
   issues: new Map<string, ConsoleIssue[]>(), plans: new Map<string, PlanInfo>(), nightlyIssues: new Map<string, NightlyIssue[]>(),
   /** Alle offenen Issues je Repo, auch ohne Label "factory": Grundlage für die Checkboxen im Plan */
   openIssues: new Map<string, OpenIssue[]>(),
+  /** Einsatzplan des Projektleiters je Repo, null = keiner da */
+  dispatch: new Map<string, Dispatch | null>(),
   lastTickAt: "", lastError: "",
-  /** Stand der Automatik nach dem letzten Durchlauf: Fenster, Verbrauch der Nacht, warum gerade nichts startet */
+  /** Stand der Automatik nach dem letzten Durchlauf: Fenster, Verbrauch der letzten 24 Stunden, warum gerade nichts startet */
   night: { inside: false, start: "", runs: 0, costUsd: 0, running: 0, blocked: "" },
 };
 
@@ -759,7 +763,7 @@ export async function uploadShots(repo: string, issue: number, dir: string) {
   }
 }
 
-async function finish(cfg: Config, c: Container, reason?: string) {
+async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
   let result: any = {};
@@ -791,6 +795,19 @@ async function finish(cfg: Config, c: Container, reason?: string) {
       log("openai:error", { repo: c.repo, issue: c.issue, model: c.model, auth: c.auth, kind, switchAgent });
     }
   }
+  // Claude: Kontingent leer ist kein Fehlschlag. Der Status bleibt, die Station startet nach der Pause neu, wo sie war.
+  // Gilt auch für das Zeitlimit: Claude Code kann im Lauf selbst auf das Kontingent warten.
+  let limited = false;
+  if (!codex && problem && !stoppedByHuman) {
+    const hit = claudeLimit(readJobFile(join(dir, "claude.jsonl"), 5_000_000) ?? "", typeof result.result === "string" && result.is_error ? result.result : "");
+    if (hit) {
+      limited = true;
+      writeLimit(cfg.dataDir, hit.key, hit.limit);
+      const s = getState(cfg, c.repo, c.issue);
+      setState(cfg, c.repo, c.issue, { ...s, lostRetries: Math.max(0, (s.lostRetries ?? 0) - 1) });
+      log("claude:limit", { repo: c.repo, issue: c.issue, model: c.model, key: hit.key, ...hit.limit });
+    }
+  }
   if (c.phase === "accept" && asApp(c.repo)) await uploadShots(c.repo, c.issue, dir).catch((e) => log("shots:error", { repo: c.repo, issue: c.issue, error: String(e).slice(0, 200) }));
   const prev = getState(cfg, c.repo, c.issue);
   let designSha = prev.designSha;
@@ -810,7 +827,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     const v = readJobJson(join(dir, "verify.json"));
     if (v?.ok === true && Array.isArray(v.results) && v.results.length && typeof v.sha === "string") acceptedSha = v.sha;
   }
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : switchAgent ? "agent-switch" : "failed";
+  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : switchAgent ? "agent-switch" : limited ? "limit" : "failed";
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, exitCode: c.exitCode, status: metricStatus, problem,
@@ -839,7 +856,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   }) + "\n");
 
   // Plus oder die Modellversion lehnte ab: kein Fehlschlag. Der Status bleibt, der nächste Durchlauf startet die Station neu.
-  if (switchAgent) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
+  if (switchAgent || limited) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
 
   if (ended) {
     setState(cfg, c.repo, c.issue, { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) });
@@ -1099,13 +1116,12 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
   return { merged: false, note: r.reason };
 }
 
-/** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster und was in dieser Nacht schon verbraucht ist */
-type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string };
+/** Automatik-Stand für einen Durchlauf: Einstellungen, Fenster, Verbrauch der letzten 24 Stunden und Pausen */
+type Night = { a: Automation; inside: boolean; usage: { runs: number; costUsd: number }; running: number; blocked: string; limits: ClaudeLimits };
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number }, night: Night) {
-  const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
+  let issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
-  issues.sort((a, b) => a.number - b.number); // älteste zuerst
   const openNumbers = new Set(issues.map((i) => i.number));
   const plan = await fetchPlan(repo);
   consoleState.plans.set(repo, plan);
@@ -1114,6 +1130,12 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   // Nur für die Checkboxen und die Reihenfolge der Nachtliste: ein Fehler hier hält sonst nichts auf
   try { consoleState.openIssues.set(repo, await fetchOpenIssues(gh, repo)); }
   catch (e) { log("issues:error", { repo, error: String(e).slice(0, 200) }); }
+
+  // Wer den nächsten freien Platz bekommt: siehe schedule.ts. Ohne lesbaren Einsatzplan gilt der zuletzt gelesene.
+  try { consoleState.dispatch.set(repo, await fetchDispatch(gh, repo, (l) => isTrusted(cfg, l) && !isAppLogin(l))); }
+  catch (e) { log("dispatch:error", { repo, error: String(e).slice(0, 200) }); }
+  const flags = flagsOf(cfg.dataDir, repo);
+  issues = byPriority(issues, { plan: plan.plan, open: consoleState.openIssues.get(repo), flags, order: consoleState.dispatch.get(repo)?.order ?? [] });
 
   // Label entfernt oder Issue geschlossen → laufenden Job stoppen und als beendet erfassen
   for (const c of containers.filter((c) => c.repo === repo && !openNumbers.has(c.issue))) {
@@ -1178,7 +1200,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   for (const issue of issues) {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
-    const flags = labelState(issue);
+    const labels = labelState(issue);
     // Die Spec gibt immer der Mensch oder sein Projektleiter frei, auch bei voller Automatik
     const auto = (role: Phase) => role !== "spec" && autoFor(night.a, role as AutoRole, issue, night.inside);
     if (running) {
@@ -1237,7 +1259,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (current === "design_review") {
       // Auch bei voller Automatik: Hier landet nur, was laut Spec oder Einstellung eine Freigabe braucht
       // und das Label zählt nur vom Menschen oder seinem Projektleiter, nicht von einer Station
-      if (flags.designOk && !(await labeledByApp(repo, issue.number, DESIGN_OK_LABEL))) {
+      if (labels.designOk && !(await labeledByApp(repo, issue.number, DESIGN_OK_LABEL))) {
         await gh(["issue", "edit", String(issue.number), "-R", repo, "--remove-label", DESIGN_OK_LABEL]).catch(() => {});
         await setStage(repo, issue, "designed");
         phase = "build";
@@ -1274,9 +1296,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
-    // Nachtliste: startet nur im Nachtfenster und nur, solange das Budget der Nacht reicht
+    // Nachtliste: startet nur im Nachtfenster und nur, solange das Budget reicht
     if (night.a.paused) continue;
-    // Ausnahme: Die Spec entsteht sofort, damit sie vor der Nacht freigegeben werden kann. Sie zählt nicht zum Nachtbudget.
+    // Ausnahme: Die Spec entsteht sofort, damit sie vor der Nacht freigegeben werden kann. Sie zählt nicht zum Budget.
     if (phase !== "spec" && onNightList(issue) && !night.inside) continue;
     // Teil-Issues eines Schritts nacheinander: erst weiter, wenn das vorige gemergt ist
     if (current === "new" && onNightList(issue) && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
@@ -1300,6 +1322,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     const choice = pickAgent(cfg, phase);
     const codexMax = openaiOf(cfg.openai).maxParallel;
     if (choice.agent === "codex" && codexMax && slots.codex >= codexMax) continue;
+    // Claude-Kontingent leer: warten. Aufgaben, deren Phase ein anderes Modell nutzt, laufen weiter.
+    const limit = choice.agent === "claude" ? limitFor(night.limits, choice.model) : undefined;
+    if (limit) { night.blocked ||= limitText(limit); continue; }
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
     if (current === "failed" && !answered) {
       const s = getState(cfg, repo, issue.number);
@@ -1322,13 +1347,14 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, issues.map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), mergeNote: mergeNotes.get(i.number) })));
+  consoleState.issues.set(repo, [...issues].sort((a, b) => a.number - b.number).map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), mergeNote: mergeNotes.get(i.number) })));
   if (lead) {
     const a = night.a;
     await syncStatus(gh, repo, {
       automatic: leadActive(a, repo), paused: a.paused, mode: a.mode, window: a.window, insideWindow: night.inside,
       mergeAuto: a.merge === "auto", mergeDefault: listed(a.mergeRepos, repo),
-      runs: night.usage.runs + night.running, maxRuns: a.maxRunsPerNight, costUsd: night.usage.costUsd, maxCostUsd: a.maxCostPerNight, blocked: night.blocked,
+      runs: night.usage.runs + night.running, maxRuns: a.maxRunsPerDay, costUsd: night.usage.costUsd, maxCostUsd: a.maxCostPerDay, blocked: night.blocked,
+      flags: flagStatus(plan.plan, flags),
       waiting: [...mergeNotes].map(([n, reason]) => ({ issue: n, reason })), alerts: mergeAlerts(cfg.dataDir, repo),
     }, (login) => login === FACTORY_LOGIN || isAppLogin(login)).catch((e) => log("lead:status-error", { repo, error: String(e).slice(0, 300) }));
   }
@@ -1388,7 +1414,7 @@ async function tick(cfg: Config) {
     for (const c of containers.filter((c) => c.running)) {
       log("job:stopped", { repo: c.repo, issue: c.issue, reason: "Not-Aus" });
       await docker(["kill", c.name]).catch(() => {});
-      await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, "Not-Aus in der Konsole.")
+      await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, "Not-Aus in der Konsole.", true)
         .catch((e) => log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) }));
     }
     containers = await listContainers();
@@ -1416,20 +1442,24 @@ async function tick(cfg: Config) {
     await renewTokens(APP, cfg.dataDir, [...containers.map((c) => c.name), ...(improving ? ["sf-improve"] : [])],
       (name, e) => log("github-app:token-error", { container: name, error: String(e).slice(0, 300) }));
   }
-  const slots = { free: a.paused ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
+  // Neue Version wartet: nichts Neues starten, damit scripts/auto-rollout.sh zum Zug kommt
+  const draining = rolloutPending(cfg.dataDir), limits = readLimits(cfg.dataDir);
+  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - containers.length - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
   await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
   const win = nightWindow(new Date(), a.window);
   const night: Night = {
-    a, inside: win.inside, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : "",
-    usage: nightUsage(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", win.start),
+    a, inside: win.inside, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : draining ? ROLLOUT_TEXT : "", limits,
+    usage: nightUsage(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", new Date(Date.now() - 86400_000)),
   };
 
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
   for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
   for (const r of consoleState.nightlyIssues.keys()) if (!cfg.repos.includes(r)) consoleState.nightlyIssues.delete(r);
   for (const r of consoleState.openIssues.keys()) if (!cfg.repos.includes(r)) consoleState.openIssues.delete(r);
-  // Ein fehlerhaftes Repo darf die anderen nicht blockieren
-  for (const repo of cfg.repos) {
+  for (const r of consoleState.dispatch.keys()) if (!cfg.repos.includes(r)) consoleState.dispatch.delete(r);
+  // Ein fehlerhaftes Repo darf die anderen nicht blockieren. Projekte mit einer Fahne kommen zuerst an die freien Plätze.
+  const flagged = (r: string) => (flagsOf(cfg.dataDir, r).length ? 0 : 1);
+  for (const repo of [...cfg.repos].sort((x, y) => flagged(x) - flagged(y))) {
     try { await tickRepo(cfg, repo, containers, slots, night); }
     catch (e) { log("repo:error", { repo, error: String(e) }); }
   }
@@ -1438,7 +1468,7 @@ async function tick(cfg: Config) {
     inside: win.inside, start: win.start.toISOString(), runs: night.usage.runs, costUsd: night.usage.costUsd,
     running: night.running, blocked: night.blocked,
   };
-  if (!a.paused) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
+  if (!a.paused && !limitFor(limits, pickAgent(cfg, "improve").model)) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
 }
 
 /** Fehler beenden den Start: Still mit dem persönlichen Login weiterzuarbeiten, würde die begrenzten Rechte aufheben. */

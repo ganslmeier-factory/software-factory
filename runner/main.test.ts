@@ -248,6 +248,17 @@ test("Zeitüberschreitung wird als Fehlschlag mit Grund erfasst", async () => {
   assert.ok(r.failedComment.includes("Zeitlimit"));
 });
 
+test("Claude-Kontingent leer: kein Fehlschlag, Stand bleibt, Not-Aus bleibt ein Abbruch", async () => {
+  const event = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.round(Date.now() / 1000) + 7200, rateLimitType: "five_hour" } }) + "\n";
+  const files = { "claude.jsonl": event + result({ is_error: true, result: "You've hit your session limit · resets 3pm" }) };
+  const r = await finishRun("build", files, 1, undefined, { lostRetries: 1, designSha: "abc1234" });
+  assert.equal(r.metric.status, "limit");
+  assert.equal(r.failedComment, "");
+  assert.ok(!calls.some((x) => x.cmd.includes("factory:failed")));
+  assert.deepEqual(r.saved, { lostRetries: 0, designSha: "abc1234" });
+  assert.equal((await finishRun("build", files, 137, "Zeitlimit von 90 Minuten überschritten.")).metric.status, "limit", "wartete im Lauf auf das Kontingent");
+});
+
 test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () => {
   const config = cfg();
   const secret = join(config.dataDir, "secrets.env");
@@ -386,9 +397,9 @@ test("copySources: Quellpfade aus COPY/ADD, ohne Optionen, Ziel und --from", () 
 });
 
 test("buildPrompt: Automatik-Hinweis nur, wenn die Rolle ohne Rückfrage arbeitet", () => {
-  assert.ok(!buildPrompt(cfg(), "a/b", issue([]), "check", "new").includes("Automatik (Nachtbetrieb)"));
+  assert.ok(!buildPrompt(cfg(), "a/b", issue([]), "check", "new").includes("Automatik: Gerade kann"));
   const p = buildPrompt(cfg(), "a/b", issue([]), "check", "new", undefined, undefined, true);
-  assert.ok(p.includes("Automatik (Nachtbetrieb)"));
+  assert.ok(p.includes("Automatik: Gerade kann"));
   assert.ok(p.includes("„Annahmen“"));
   assert.ok(p.includes("Merge, Deploy"));
 });

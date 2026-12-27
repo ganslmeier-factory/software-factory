@@ -51,8 +51,8 @@ const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9.\-_\[\]]{1,63}$/;
 const validModel = (m: string) => (m.toLowerCase().startsWith("openai:") ? parseModel(m).provider === "openai" : MODEL_RE.test(m));
 const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
 
-/** Obergrenze für „Läufe pro Nacht“ in der Konsole. „Rund um die Uhr“ zählt 24 Stunden, 50 reichten dafür nicht. */
-export const MAX_RUNS_PER_NIGHT = 200;
+/** Obergrenze für „Läufe in 24 Stunden“ in der Konsole */
+export const MAX_RUNS_PER_DAY = 200;
 
 /** Übernimmt nur erlaubte Felder aus `update` in eine Kopie von `current`. Liefert Fehler statt zu raten. */
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
@@ -95,7 +95,7 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
     if (typeof u !== "object" || u === null || Array.isArray(u)) errors.push("Automatik: ungültig");
     else {
       const a: Record<string, any> = { ...(next.automation ?? {}) };
-      const allowed = new Set(["mode", "roles", "merge", "scope", "window", "maxRunsPerNight", "maxCostPerNight", "paused", "leadRepos", "mergeRepos"]);
+      const allowed = new Set(["mode", "roles", "merge", "scope", "window", "maxRunsPerDay", "maxCostPerDay", "paused", "leadRepos", "mergeRepos"]);
       for (const k of Object.keys(u)) if (!allowed.has(k)) errors.push(`Automatik: Feld ${k} unbekannt`);
       if ("mode" in u) { if (["auto", "individual"].includes(u.mode)) a.mode = u.mode; else errors.push("Automatik: Modus auto oder individual"); }
       if ("roles" in u) {
@@ -117,10 +117,10 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         else if (typeof w === "object" && TIME_RE.test(w.from) && TIME_RE.test(w.to) && w.from !== w.to) a.window = { from: w.from, to: w.to };
         else errors.push("Zeitfenster: Uhrzeiten wie 22:00 und 06:00, Beginn und Ende verschieden");
       }
-      if ("maxRunsPerNight" in u) { if (int(u.maxRunsPerNight, 1, MAX_RUNS_PER_NIGHT)) a.maxRunsPerNight = u.maxRunsPerNight; else errors.push(`Läufe pro Nacht: ganze Zahl von 1 bis ${MAX_RUNS_PER_NIGHT}`); }
-      if ("maxCostPerNight" in u) {
-        if (typeof u.maxCostPerNight === "number" && Number.isFinite(u.maxCostPerNight) && u.maxCostPerNight >= 1 && u.maxCostPerNight <= 1000) a.maxCostPerNight = u.maxCostPerNight;
-        else errors.push("Kostenbremse pro Nacht: Zahl von 1 bis 1000");
+      if ("maxRunsPerDay" in u) { if (int(u.maxRunsPerDay, 1, MAX_RUNS_PER_DAY)) a.maxRunsPerDay = u.maxRunsPerDay; else errors.push(`Läufe in 24 Stunden: ganze Zahl von 1 bis ${MAX_RUNS_PER_DAY}`); }
+      if ("maxCostPerDay" in u) {
+        if (typeof u.maxCostPerDay === "number" && Number.isFinite(u.maxCostPerDay) && u.maxCostPerDay >= 1 && u.maxCostPerDay <= 1000) a.maxCostPerDay = u.maxCostPerDay;
+        else errors.push("Kostenbremse in 24 Stunden: Zahl von 1 bis 1000");
       }
       if ("paused" in u) { if (typeof u.paused === "boolean") a.paused = u.paused; else errors.push("Not-Aus: an oder aus"); }
       for (const [k, label] of [["leadRepos", "Projektleiter"], ["mergeRepos", "Automerge-Vorgabe"]]) {
@@ -128,6 +128,8 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         if (Array.isArray(u[k]) && u[k].every((r: unknown) => typeof r === "string" && listed(next.repos, r))) a[k] = [...new Set(u[k])];
         else errors.push(`${label}: nur angebundene Projekte`);
       }
+      // Namen aus der Zeit des Nachtbetriebs, haben keine Wirkung mehr
+      delete a.maxRunsPerNight; delete a.maxCostPerNight;
       next.automation = a;
     }
   }
@@ -800,8 +802,8 @@ ul.plan label.tx{cursor:pointer}@media (max-width:700px){ul.plan li{flex-wrap:wr
       <div><label class="f" for="a-win">Zeitfenster</label><select id="a-win"><option value="night">Nur im Nachtfenster</option><option value="always">Rund um die Uhr</option></select>
         <div class="times" id="a-times"><input type="time" id="a-from" aria-label="Beginn"> bis <input type="time" id="a-to" aria-label="Ende"></div>
         <p class="hint">Ortszeit des Servers. Die Nachtliste startet nur im Fenster.</p></div>
-      <div><label class="f" for="a-runs">Höchstens Läufe pro Nacht</label><input type="number" id="a-runs" min="1" max="${MAX_RUNS_PER_NIGHT}"></div>
-      <div><label class="f" for="a-cost">Kostenbremse pro Nacht ($, rechnerisch)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint">Danach startet nichts Neues, Laufendes wird fertig.</p></div>
+      <div><label class="f" for="a-runs">Höchstens Läufe in 24 Stunden</label><input type="number" id="a-runs" min="1" max="${MAX_RUNS_PER_DAY}"></div>
+      <div><label class="f" for="a-cost">Kostenbremse in 24 Stunden ($, rechnerisch)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint">Danach startet nichts Neues, Laufendes wird fertig.</p></div>
     </div>
     <p class="hint" id="auto-night" style="margin-top:16px"></p>
     <p class="hint">🔒 Fest, nicht abschaltbar: Specs gibst du frei oder dein Projektleiter, nie die Factory selbst. Die Factory deployt nie, auch nicht über einen Merge, und hat keinen Zugriff auf Vault oder Produktion. Rückgaben aus der Abnahme und Zeitlimit gelten weiter. Nach einem Fehlschlag startet die Automatik höchstens einen neuen Versuch.</p>
@@ -943,7 +945,7 @@ document.addEventListener("change",async(ev)=>{const c=ev.target;if(!c.dataset||
   MERGING.delete(key);loadState();});
 function nightSummary(a){const n=a.night||{};if(!n.start)return "Noch kein Durchlauf seit dem Start.";
   const win=a.window?(n.inside?"Nachtfenster offen":"Nachtfenster zu, öffnet um "+a.window.from):"Rund um die Uhr";
-  return win+" · "+(a.window?(n.inside?"diese Nacht":"letzte Nacht"):"letzte 24 Stunden")+": "+n.runs+" von "+a.maxRunsPerNight+" Läufen"+(n.running?" (+"+n.running+" laufend)":"")+" · "+(n.costUsd||0).toFixed(2)+" $ von "+a.maxCostPerNight+" $"+(n.blocked?" · <span class=warn>"+esc(n.blocked)+"</span>":"");}
+  return win+" · "+"letzte 24 Stunden: "+n.runs+" von "+a.maxRunsPerDay+" Läufen"+(n.running?" (+"+n.running+" laufend)":"")+" · "+(n.costUsd||0).toFixed(2)+" $ von "+a.maxCostPerDay+" $"+(n.blocked?" · <span class=warn>"+esc(n.blocked)+"</span>":"");}
 function renderNight(s){const a=s.automation;if(!a)return;
   const ban=a.paused?'<div class="banner">Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.</div>':"";
   $("#night-banner").innerHTML=ban;$("#auto-banner").innerHTML=ban;
@@ -974,14 +976,14 @@ async function loadConfig(){
   $("#t-roles").innerHTML=d.roles.map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.name)+'</strong></td><td class="muted">'+esc(r.what)+'</td><td>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)+' <span class="muted mono" title="'+esc(d.effective[r.key])+'">→ '+esc(resolvedName(d.resolved&&d.resolved[r.key],d.effective[r.key]))+'</span>'+(d.resolved&&d.resolved[r.key]&&d.resolved[r.key].note?'<div class="hint">'+esc(d.resolved[r.key].note)+'</div>':'')+'</td></tr>').join("");
   $("#f-model").outerHTML=modelSelect("f-model",CFG.model||"opus",false);
   $("#f-gate").value=CFG.designGate||"spec";$("#f-dphase").value=String(CFG.designPhase!==false);
-  const A=Object.assign({mode:"individual",roles:{},scope:"label",window:{from:"22:00",to:"06:00"},maxRunsPerNight:10,maxCostPerNight:25},CFG.automation||{});
+  const A=Object.assign({mode:"individual",roles:{},scope:"label",window:{from:"22:00",to:"06:00"},maxRunsPerDay:80,maxCostPerDay:120},CFG.automation||{});
   document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.checked=r.value===A.mode);
   $("#t-auto").innerHTML=AROLES.map(([k,n,stop,auto])=>{const v=(A.roles||{})[k]==="auto"?"auto":"approve";
     return '<tr><td><strong style="color:var(--fg1)">'+n+'</strong></td><td class="muted">'+stop+'</td><td><span class="tg" data-role="'+k+'"><label><input type="radio" name="ar-'+k+'" value="auto"'+(v==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="ar-'+k+'" value="approve"'+(v==="approve"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">'+auto+', 1 neuer Versuch nach Fehlschlag</span></td></tr>';}).join("")
     +'<tr><td><strong style="color:var(--fg1)">Merge</strong></td><td class="muted">PR wartet im Review</td><td><span class="tg" id="a-merge"><label><input type="radio" name="a-merge" value="auto"'+(A.merge==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="a-merge" value="approve"'+(A.merge!=="auto"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">Automatik mergt nur Nachtjobs, die in der Nachtliste auch auf Auto stehen, nach bestandener Abnahme, mit grünen Checks und ohne Konflikt. Freigabe hat immer Vorrang.</span></td></tr>'
     +(CFG.repos||[]).map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.split("/")[1])+'</strong></td><td class="muted">Projekt</td><td><label><input type="checkbox" data-lead="'+esc(r)+'"'+(has(A.leadRepos,r)?" checked":"")+'> Projektleiter darf freigeben</label> &nbsp; <label><input type="checkbox" data-mdef="'+esc(r)+'"'+(has(A.mergeRepos,r)?" checked":"")+'> Neue Nachtjobs auf Automerge</label></td></tr>').join("");
   $("#a-scope").value=A.scope;$("#a-win").value=A.window?"night":"always";$("#a-from").value=(A.window||{}).from||"22:00";$("#a-to").value=(A.window||{}).to||"06:00";
-  $("#a-runs").value=A.maxRunsPerNight;$("#a-cost").value=A.maxCostPerNight;syncAuto();
+  $("#a-runs").value=A.maxRunsPerDay;$("#a-cost").value=A.maxCostPerDay;syncAuto();
   $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;
 }
 async function save(body,msg,btn){
@@ -1007,7 +1009,7 @@ document.querySelectorAll('input[name="a-mode"]').forEach((r)=>r.addEventListene
 $("#a-win").addEventListener("change",syncAuto);
 $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode"]:checked')?.value||"individual",roles={};
   if(mode==="individual")for(const [k] of AROLES)roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";
-  const automation={mode,merge:$('input[name="a-merge"]:checked')?.value||"approve",scope:$("#a-scope").value,window:$("#a-win").value==="night"?{from:$("#a-from").value,to:$("#a-to").value}:null,maxRunsPerNight:+$("#a-runs").value,maxCostPerNight:+$("#a-cost").value};
+  const automation={mode,merge:$('input[name="a-merge"]:checked')?.value||"approve",scope:$("#a-scope").value,window:$("#a-win").value==="night"?{from:$("#a-from").value,to:$("#a-to").value}:null,maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value};
   if(mode==="individual")automation.roles=roles;
   automation.leadRepos=[...document.querySelectorAll("[data-lead]:checked")].map((c)=>c.dataset.lead);automation.mergeRepos=[...document.querySelectorAll("[data-mdef]:checked")].map((c)=>c.dataset.mdef);
   save({automation},$("#m-auto"),ev.currentTarget).then(loadState);});

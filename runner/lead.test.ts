@@ -125,7 +125,7 @@ test("Merge ohne Abnahme: Altbestand zählt nicht, abgenommene und fremde PRs au
 });
 
 const status: LeadStatus = { automatic: true, paused: false, mode: "auto", window: { from: "22:00", to: "06:00" }, insideWindow: false, mergeAuto: true, mergeDefault: true,
-  runs: 3, maxRuns: 10, costUsd: 1.5, maxCostUsd: 25, blocked: "", waiting: [{ issue: 7, reason: "Konflikte" }], alerts: [] };
+  runs: 3, maxRuns: 10, costUsd: 1.5, maxCostUsd: 25, blocked: "", flags: [{ step: "M9", due: "2027-01-15", pull: ["M5d", "M8"] }], waiting: [{ issue: 7, reason: "Konflikte" }], alerts: [] };
 
 test("Status-Issue: anlegen, bei Änderung und spätestens nach 30 Minuten auffrischen, fremde Issues bleiben unberührt", async () => {
   const ran: string[][] = [], bodies: string[] = [];
@@ -139,6 +139,7 @@ test("Status-Issue: anlegen, bei Änderung und spätestens nach 30 Minuten auffr
   assert.ok(ran.at(-1)!.includes("4"));
   assert.deepEqual(await go({ ...status, paused: true, automatic: false }, 33), ["list", "edit"]);
   assert.match(bodies.at(-1)!, /Automatik \| \*\*aus\*\* \(Not-Aus\)/);
+  assert.match(bodies.at(-1)!, /- M9, Wunschtermin 2027-01-15, davor noch: M5d, M8/);
   const data = JSON.parse(statusBody(status, new Date(0)).match(/```json\n(.*)\n```/)![1]);
   assert.deepEqual([data.at, data.automatic, data.runs, data.waiting[0].issue], ["1970-01-01T00:00:00.000Z", true, 3, 7]);
 });

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Automatischer Rollout, alle 10 Minuten per systemd-Timer (deploy/software-factory-autorollout.timer).
-# Gibt es auf main einen neuen Stand und läuft gerade kein Job, spielt dieses Skript ihn ein wie factory-rollout.
+# Gibt es auf main einen neuen Stand, spielt dieses Skript ihn ein wie factory-rollout. Läuft gerade noch ein Job, legt es
+# <dataDir>/rollout-pending an: Der Runner startet dann nichts Neues, und ein späterer Aufruf spielt ein, sobald alles fertig ist.
 # Danach prüft es, ob der Runner wieder startet. Klappt das nicht, springt es auf den vorigen Stand zurück und
 # versucht denselben Stand nicht noch einmal. Ergebnis: <dataDir>/autorollout.json, angezeigt in der Konsole unter Zugänge.
 #
@@ -11,9 +12,13 @@ cd "$(dirname "$0")/.."
 
 OFF="${FACTORY_AUTOROLLOUT_OFF:-/etc/software-factory/no-auto-rollout}"
 STATE="${FACTORY_DATA_DIR:-/var/lib/software-factory}/autorollout.json"
+PENDING="$(dirname "$STATE")/rollout-pending"
 WAIT="${FACTORY_SELFTEST_SECONDS:-120}"
 SERVICE=software-factory
 
+# Nur wer auf laufende Jobs wartet, lässt die Datei stehen
+WAITING=
+trap '[ -n "$WAITING" ] || rm -f "$PENDING"' EXIT
 [ -e "$OFF" ] && exit 0
 git fetch --quiet origin main 2>/dev/null || exit 0
 OLD=$(git rev-parse HEAD)
@@ -32,10 +37,12 @@ save() { # result message [bad]
   echo "[auto-rollout] $1: $2"
 }
 
-# Nur wenn nichts läuft: weder Station noch Verbesserungs-Lauf
-if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)" ]; then exit 0; fi
 # Von Hand eingespielte Änderungen auf dem Server nie überschreiben
 if ! git diff --quiet HEAD; then save skipped "Lokale Änderungen in $(pwd), automatischer Rollout ausgesetzt"; exit 0; fi
+if ! git merge-base --is-ancestor HEAD origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
+# Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station noch Verbesserungs-Lauf
+mkdir -p "$(dirname "$PENDING")" && touch "$PENDING"
+if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)" ]; then WAITING=1; exit 0; fi
 if ! git merge --ff-only --quiet origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
 
 selftest() {

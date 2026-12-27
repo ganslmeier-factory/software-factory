@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 
-function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; startsOk?: (head: string) => boolean; state?: object; off?: boolean } = {}) {
+function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; pending?: boolean; startsOk?: (head: string) => boolean; state?: object; off?: boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sf-auto-"));
   const bin = join(dir, "bin"), data = join(dir, "data");
   mkdirSync(bin); mkdirSync(join(dir, "scripts")); mkdirSync(data);
@@ -35,13 +35,14 @@ esac`);
   stub(join(dir, "scripts/rollout.sh"), `echo "rollout $(cat "${dir}/head")" >> "${dir}/log"`);
   if (opts.state) writeFileSync(join(data, "autorollout.json"), JSON.stringify(opts.state));
   if (opts.off) f("off", "");
+  if (opts.pending) writeFileSync(join(data, "rollout-pending"), "");
   const r = spawnSync(join(dir, "scripts/auto-rollout.sh"), {
     encoding: "utf8",
     env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FACTORY_DATA_DIR: data, FACTORY_AUTOROLLOUT_OFF: join(dir, "off"), FACTORY_SELFTEST_SECONDS: "5" },
   });
   const log = existsSync(join(dir, "log")) ? readFileSync(join(dir, "log"), "utf8") : "";
   const state = existsSync(join(data, "autorollout.json")) ? JSON.parse(readFileSync(join(data, "autorollout.json"), "utf8")) : null;
-  return { ...r, log, state, head: readFileSync(join(dir, "head"), "utf8") };
+  return { ...r, log, state, pending: existsSync(join(data, "rollout-pending")), head: readFileSync(join(dir, "head"), "utf8") };
 }
 
 test("Auto-Rollout: neuer Stand, nichts läuft → einspielen und Erfolg festhalten", () => {
@@ -51,15 +52,18 @@ test("Auto-Rollout: neuer Stand, nichts läuft → einspielen und Erfolg festhal
   assert.equal(r.head, "bbb");
   assert.equal(r.state.result, "ok");
   assert.equal(r.state.to, "bbb");
+  assert.equal(run({ pending: true }).pending, false, "nach dem Einspielen startet die Factory wieder Neues");
 });
 
 test("Auto-Rollout: nichts Neues, ausgeschaltet oder ein Job läuft → nichts tun", () => {
   for (const o of [{ remote: "aaa" }, { off: true }, { busy: true }]) {
     const r = run(o);
     assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.log, /rollout|merge/, JSON.stringify(o));
+    assert.doesNotMatch(r.log, /rollout |merge --ff/, JSON.stringify(o));
     assert.equal(r.state, null);
+    assert.equal(r.pending, !!o.busy, "nur wer auf laufende Jobs wartet, hält Neues an");
   }
+  for (const o of [{ remote: "aaa" }, { off: true }, { busy: true, dirty: true }]) assert.equal(run({ ...o, pending: true }).pending, false, JSON.stringify(o));
 });
 
 test("Auto-Rollout: lokale Änderungen auf dem Server werden nicht überschrieben", () => {

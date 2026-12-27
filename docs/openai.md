@@ -28,7 +28,7 @@ In der Konsole unter **Rollen** die Gruppe „OpenAI“ wählen oder in der Conf
    Erneuern: `sudo ./scripts/codex-probe.sh --login`.
 2. **API-Schlüssel (Reserve):** `OPENAI_API_KEY=sk-...` in `/etc/software-factory/secrets.env`, dann `sudo systemctl restart software-factory`.
    Er springt ein, wenn Plus nicht angemeldet ist oder pausiert. Kosten werden aus den Tokens und einer Preistabelle berechnet
-   (`openai.prices` überschreibt sie) und zählen zur Kostenbremse pro Nacht.
+   (`openai.prices` überschreibt sie) und zählen zur Kostenbremse in 24 Stunden.
 
 Reihenfolge je Lauf: Plus → Schlüssel (solange `keyBudgetUsdPerMonth` im Kalendermonat nicht erreicht ist) → Claude.
 
