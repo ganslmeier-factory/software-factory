@@ -17,6 +17,8 @@ import { PLAN_FILE } from "./plan.ts";
 type Gh = (args: string[], input?: string) => Promise<string>;
 type Comment = { author: { login: string } | null; body: string };
 
+/** Name des Projektleiters. Gehört zur Rolle und bleibt auch bei einem anderen KI-Anbieter gleich. */
+export const LEAD_NAME = "Riker";
 export const SPEC_OK_LABEL = "spec-ok";
 const APPROVAL_RE = /^Freigabe:\s*`?([0-9a-f]{40})`?\s*$/gm;
 

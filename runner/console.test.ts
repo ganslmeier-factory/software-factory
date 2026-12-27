@@ -251,7 +251,8 @@ test("Konsole: Automatik wird geprüft und mit dem Bestand zusammengeführt", ()
 });
 
 test("Konsole: Läufe in 24 Stunden bis zur Obergrenze, auch im Eingabefeld", async () => {
-  const { MAX_RUNS_PER_DAY, PAGE } = await import("./console.ts");
+  const { MAX_RUNS_PER_DAY } = await import("./automation.ts");
+  const { PAGE } = await import("./page.ts");
   const set = (n: number) => applyConfigUpdate({ ...base }, { automation: { maxRunsPerDay: n } });
   assert.deepEqual(set(100).errors, []);
   assert.equal(set(100).config.automation.maxRunsPerDay, 100);
@@ -278,7 +279,7 @@ test("Konsole: Nachtliste zeigt Issues mit Label auto samt Plan-Schritt", async 
 });
 
 test("Konsole: Skript der Seite ist gültiges JavaScript", async () => {
-  const { PAGE } = await import("./console.ts");
+  const { PAGE } = await import("./page.ts");
   const script = PAGE.slice(PAGE.indexOf("<script>") + 8, PAGE.lastIndexOf("</script>"));
   assert.doesNotThrow(() => new Function(script));
 });

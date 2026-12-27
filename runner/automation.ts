@@ -39,6 +39,9 @@ export const AUTO_LABEL = "auto";
 /** Wie oft die Automatik einen fehlgeschlagenen Lauf von selbst neu startet, bevor der Mensch entscheidet */
 export const AUTO_RETRIES = 1;
 
+/** Obergrenze für „Läufe in 24 Stunden“ in der Konsole */
+export const MAX_RUNS_PER_DAY = 200;
+
 export const AUTO_DEFAULTS: Automation = {
   mode: "individual", roles: {}, merge: "approve", scope: "label", window: { from: "22:00", to: "06:00" },
   maxRunsPerDay: 80, maxCostPerDay: 120, paused: false, leadRepos: [], mergeRepos: [],

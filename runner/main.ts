@@ -57,6 +57,8 @@ export type Config = {
   /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
    *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>).
    *  activityToken: nur Melden an /api/activity (siehe activity.ts). */
+  /** Projektleiter je Repo: Anbieter (heute nur "claude") und Link zum Chat, den die Konsole öffnet */
+  leads?: Record<string, { provider?: string; chatUrl?: string }>;
   console?: { port?: number; password: string; statusToken?: string; activityToken?: string };
   /** Automatik und Nachtbetrieb (siehe automation.ts). Fehlt der Block, hält die Factory wie bisher überall an. */
   automation?: Partial<Automation>;
@@ -114,6 +116,8 @@ const asApp = (repo: string) => !!APP?.covers(repo);
 
 /** Was die Konsole anzeigt: offene Issues je Repo nach dem letzten Durchlauf */
 export type ConsoleIssue = { repo: string; number: number; title: string; url: string; stage: string; auto?: boolean; needsSpec?: boolean;
+  /** Letzte Meldung der Factory im Issue: seit wann es in diesem Stand steht */
+  since?: string;
   /** Warum Automerge diesen Pull Request gerade nicht mergt */
   mergeNote?: string };
 /** Abarbeitungsplan je Repo nach dem letzten Durchlauf. state "error": GitHub nicht erreichbar, Plan unbekannt. */
@@ -1347,7 +1351,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (autoRun) night.running++;
   }
 
-  consoleState.issues.set(repo, [...issues].sort((a, b) => a.number - b.number).map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), mergeNote: mergeNotes.get(i.number) })));
+  consoleState.issues.set(repo, [...issues].sort((a, b) => a.number - b.number).map((i) => ({ repo, number: i.number, title: i.title, url: i.url, stage: stageOf(i) ?? "new", auto: onNightList(i), needsSpec: needsSpec(i), since: i.comments.findLast(isFactoryComment)?.createdAt || undefined, mergeNote: mergeNotes.get(i.number) })));
   if (lead) {
     const a = night.a;
     await syncStatus(gh, repo, {
