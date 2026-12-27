@@ -29,7 +29,8 @@ label "factory:done"           "EDEDED" "Factory: gemergt"
 label "factory:failed"         "EDEDED" "Factory: technisch hängen geblieben"
 label "design-ok"              "0E8A16" "Mensch: Design freigegeben, Umsetzung darf starten"
 label "spec-ok"                "0E8A16" "Projektleiter: Spec oder Plan freigegeben, die Factory mergt"
-label "auto"                   "FFC700" "Nachtliste: die Factory arbeitet das Issue im Nachtfenster mit Automatik ab"
+label "einsatzplan"            "FFC700" "Projektleiter: Reihenfolge und offene Fragen für die Konsole"
+label "nightly"                "FBCA04" "Fehler der vollen Testreihe"
 # Labels aus der ersten Version entfernen
 for old in queued triage investigating implementing verifying pr waiting; do gh label delete "factory:$old" -R "$REPO" --yes >/dev/null 2>&1 || true; done
 

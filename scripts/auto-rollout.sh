@@ -40,9 +40,9 @@ save() { # result message [bad]
 # Von Hand eingespielte Änderungen auf dem Server nie überschreiben
 if ! git diff --quiet HEAD; then save skipped "Lokale Änderungen in $(pwd), automatischer Rollout ausgesetzt"; exit 0; fi
 if ! git merge-base --is-ancestor HEAD origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
-# Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station noch Verbesserungs-Lauf
+# Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station noch Verbesserungs-Lauf noch volle Testreihe
 mkdir -p "$(dirname "$PENDING")" && touch "$PENDING"
-if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)" ]; then WAITING=1; exit 0; fi
+if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)$(docker ps -q --filter label=sf.suite=1)" ]; then WAITING=1; exit 0; fi
 if ! git merge --ff-only --quiet origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
 
 selftest() {

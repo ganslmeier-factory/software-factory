@@ -1,13 +1,6 @@
-// Software Factory – Plan-Schritte per Checkbox auf die Nachtliste
-// Ein Haken in der Konsole setzt am Issue des Schritts die Labels "factory" und "auto", Haken weg entfernt beide.
-// Hat der Schritt noch kein Issue, legt die Konsole eines an. Die Factory schreibt dann zuerst die Spec und öffnet
-// dafür einen Pull Request; erst wenn der Mensch ihn mergt, kommt das Issue auf die Nachtliste (Phase "spec" in main.ts).
-//
-// Das Label "factory" fällt beim Abhaken mit weg: Nur ohne "auto" würde das Issue sofort als normales Factory-Issue
-// loslaufen. Der Stand (factory:<status>) bleibt am Issue, ein neuer Haken macht dort weiter.
+// Software Factory – Welches Issue gehört zu welchem Plan-Schritt, und worauf wartet es?
 
 import type { Plan, PlanStep } from "./plan.ts";
-import { AUTO_LABEL } from "./automation.ts";
 
 /** Offenes Issue eines Repos, auch ohne Label "factory" */
 export type OpenIssue = { number: number; title: string; url: string; body: string; labels: { name: string }[] };
@@ -46,28 +39,6 @@ export function stepIssues(plan: Plan, step: PlanStep, open: OpenIssue[] = []): 
   const guessed = open.filter((i) => !linked.has(i.number) && guessStep(i, steps) === step).map((i) => i.number).sort((a, b) => a - b);
   return [...refsOf(step), ...guessed];
 }
-
-export type Pick = { checked: boolean; enabled: boolean; hint: string };
-
-/** Zustand der Checkbox. `open` undefined = offene Issues noch nicht geladen. null = Schritt ist fertig, keine Checkbox. */
-export function stepPick(plan: Plan, step: PlanStep, open: OpenIssue[] | undefined, isRunning: (n: number) => boolean): Pick | null {
-  if (step.status === "done") return null;
-  if (!open) return { checked: false, enabled: false, hint: "Issues noch nicht geladen" };
-  const refs = stepIssues(plan, step, open);
-  const mine = refs.map((n) => open.find((i) => i.number === n)).filter((i): i is OpenIssue => !!i);
-  const free = pickable(mine, isRunning);
-  const checked = free.length ? free.every((i) => has(i, AUTO_LABEL)) : mine.some((i) => has(i, AUTO_LABEL));
-  if (step.status === "blocked" && !checked) return { checked, enabled: false, hint: "Im Plan als blockiert markiert" };
-  if (free.length) return { checked, enabled: true, hint: checked ? "Von der Nachtliste nehmen" : "Auf die Nachtliste setzen" };
-  if (mine.some((i) => isRunning(i.number))) return { checked, enabled: false, hint: "Läuft gerade" };
-  if (mine.length) return { checked, enabled: false, hint: "Pull Request wartet auf dich" };
-  if (refs.length) return { checked, enabled: false, hint: "Alle verknüpften Issues sind geschlossen. Ist noch etwas offen, leg dafür ein Issue an und trag es in PLAN.md ein." };
-  return { checked, enabled: true, hint: "Noch kein Issue: Die Factory schreibt zuerst die Spec, du gibst sie frei" };
-}
-
-/** Issues, an denen der Haken etwas ändert: nicht, was gerade läuft oder schon als Pull Request bei dir liegt */
-const pickable = (issues: OpenIssue[], isRunning: (n: number) => boolean) =>
-  issues.filter((i) => !isRunning(i.number) && !["review", "done"].includes(stageOf(i)));
 
 /**
  * Teil-Issues eines Schritts bauen aufeinander auf. Liefert das letzte frühere, noch offene Factory-Issue desselben Schritts,
@@ -123,65 +94,14 @@ export const waitText = (needs: { id: string; issues: number[] }[]) => [
   `Die Prüfung startet von selbst, sobald alles davon gemergt bzw. in \`PLAN.md\` abgehakt ist.`,
 ].join("\n");
 
-export const newIssueText = (step: PlanStep, phase: string) => [
-  `Plan-Schritt: ${stepKey(step)}`, ``,
-  `${step.text}${phase ? ` (Phase ${phase})` : ""}`, ``,
-  `In der Konsole für die Nachtliste ausgewählt. Die Factory schreibt zuerst die Spec und öffnet dafür einen Pull Request.`,
-  `Mit dem Merge gibst du sie frei, danach läuft die Umsetzung im Nachtfenster.`, ``,
-  SPEC_TAG,
-].join("\n");
+type Gh = (args: string[], input?: string) => Promise<string>;
 
-export type PickDeps = { gh: (args: string[], input?: string) => Promise<string>; label: string; isRunning: (n: number) => boolean };
-
-export async function fetchOpenIssues(gh: PickDeps["gh"], repo: string): Promise<OpenIssue[]> {
+export async function fetchOpenIssues(gh: Gh, repo: string): Promise<OpenIssue[]> {
   return JSON.parse(await gh(["issue", "list", "-R", repo, "--state", "open", "--json", "number,title,url,body,labels", "--limit", "200"]));
 }
 
-/** Setzt oder entfernt den Haken an einem Schritt. Liefert die Meldung für die Konsole und den neuen Stand der offenen Issues. */
-export async function setPick(repo: string, plan: Plan, key: string, on: boolean, deps: PickDeps): Promise<{ message: string; open: OpenIssue[] } | { error: string }> {
-  const steps = allSteps(plan).filter((s) => stepKey(s) === key);
-  if (steps.length !== 1) return { error: steps.length ? `„${key}“ steht mehrfach in PLAN.md` : `„${key}“ steht nicht mehr in PLAN.md` };
-  const step = steps[0];
-  // Frisch laden: Der Stand aus dem letzten Durchlauf kann eine Minute alt sein, und ein doppeltes Issue wäre ärgerlich
-  const open = await fetchOpenIssues(deps.gh, repo);
-  const pick = stepPick(plan, step, open, deps.isRunning);
-  if (!pick) return { error: `${key} ist schon fertig` };
-  if (!pick.enabled) return { error: `${key}: ${pick.hint}` };
-  if (pick.checked === on) return { message: on ? `${key} steht schon auf der Nachtliste.` : `${key} steht nicht auf der Nachtliste.`, open };
-
-  const name = step.id || `„${step.text}“`;
-  const refs = stepIssues(plan, step, open);
-  if (on) await ensureLabel(deps.gh, repo, AUTO_LABEL, "FFC700", "Nachtliste: die Factory arbeitet das Issue im Nachtfenster mit Automatik ab");
-  if (!refs.length) {
-    await ensureLabel(deps.gh, repo, "factory:spec", "EDEDED", "Factory: schreibt die Spec");
-    await ensureLabel(deps.gh, repo, "factory:spec_review", "EDEDED", "Factory: Spec liegt als PR vor, Merge gibt frei");
-    const labels = [deps.label, AUTO_LABEL, "factory:new"];
-    const phase = plan.phases.find((p) => p.steps.includes(step))?.title ?? "";
-    const body = newIssueText(step, phase);
-    const url = (await deps.gh(["issue", "create", "-R", repo, "--title", step.text, "--body-file", "-", ...labels.flatMap((l) => ["--label", l])], body)).trim().split("\n").pop()!;
-    const number = Number(url.match(/\/issues\/(\d+)$/)?.[1]);
-    if (!number) return { error: `Issue angelegt, aber die Antwort von GitHub war unerwartet: ${url.slice(0, 120)}` };
-    open.push({ number, title: step.text, url, body, labels: labels.map((l) => ({ name: l })) });
-    return { message: `${name}: Issue #${number} angelegt. Die Factory schreibt jetzt die Spec, dein Merge gibt sie frei.`, open };
-  }
-  const changed: number[] = [];
-  for (const i of pickable(refs.map((n) => open.find((i) => i.number === n)).filter((i): i is OpenIssue => !!i), deps.isRunning)) {
-    if (on === has(i, AUTO_LABEL) && on === has(i, deps.label)) continue;
-    const want = [deps.label, AUTO_LABEL];
-    const isWanted = (l: { name: string }) => want.some((w) => w.toLowerCase() === l.name.toLowerCase());
-    const present = want.filter((l) => has(i, l));
-    if (!on && !present.length) continue;
-    // Nur vorhandene Labels entfernen
-    await deps.gh(["issue", "edit", String(i.number), "-R", repo, ...(on ? want : present).flatMap((l) => [on ? "--add-label" : "--remove-label", l])]);
-    i.labels = i.labels.filter((l) => !isWanted(l)).concat(on ? want.map((l) => ({ name: l })) : []);
-    changed.push(i.number);
-  }
-  const list = changed.map((n) => `#${n}`).join(", ");
-  return { message: on ? `${name} steht auf der Nachtliste (${list}).` : `${name} ist von der Nachtliste genommen (${list}).`, open };
-}
-
 /** Legt ein Label an, falls es fehlt. Ein vorhandenes bleibt unverändert. */
-export async function ensureLabel(gh: PickDeps["gh"], repo: string, name: string, color: string, description: string) {
+export async function ensureLabel(gh: Gh, repo: string, name: string, color: string, description: string) {
   try { await gh(["label", "create", name, "-R", repo, "--color", color, "--description", description]); }
   catch (e) { if (!/already exists/i.test(String(e))) throw e; }
 }
