@@ -113,8 +113,8 @@ export async function setPick(repo: string, plan: Plan, key: string, on: boolean
   const refs = stepIssues(plan, step, open);
   if (on) await ensureLabel(deps.gh, repo, AUTO_LABEL, "FFC700", "Nachtliste: die Factory arbeitet das Issue im Nachtfenster mit Automatik ab");
   if (!refs.length) {
-    await ensureLabel(deps.gh, repo, "factory:spec", "BFD4F2", "Factory: schreibt die Spec");
-    await ensureLabel(deps.gh, repo, "factory:spec_review", "F2A2C9", "Factory: Spec liegt als PR vor, Merge gibt frei");
+    await ensureLabel(deps.gh, repo, "factory:spec", "EDEDED", "Factory: schreibt die Spec");
+    await ensureLabel(deps.gh, repo, "factory:spec_review", "EDEDED", "Factory: Spec liegt als PR vor, Merge gibt frei");
     const labels = [deps.label, AUTO_LABEL, "factory:new"];
     const phase = plan.phases.find((p) => p.steps.includes(step))?.title ?? "";
     const body = newIssueText(step, phase);
