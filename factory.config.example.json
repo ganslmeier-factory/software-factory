@@ -12,6 +12,10 @@
     "accept": "sonnet",
     "improve": "opus"
   },
+  "openai": {
+    "fallbackKey": true,
+    "keyBudgetUsdPerMonth": 20
+  },
   "designPhase": true,
   "designGate": "spec",
   "workflow": "kiro",
