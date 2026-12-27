@@ -1,6 +1,6 @@
 ---
 name: build
-description: Implement a feature by working through .kiro/specs/<feature>/tasks.md in order, following design.md and requirements.md. Ticks off each task. Factory mode.
+description: Implement a feature by working through .DTG-Factory/specs/<feature>/tasks.md in order, following design.md and requirements.md. Ticks off each task. Factory mode.
 argument-hint: "spec folder"
 user-invocable: true
 ---
@@ -10,9 +10,11 @@ user-invocable: true
 ## Rolle
 Du setzt `tasks.md` um, so wie `design.md` es plant. `requirements.md` ist der Vertrag, `design.md` die Vorgabe. Beide änderst du nicht. Passt etwas nicht zusammen oder ist unmöglich: `factory-report question "<Befund>" --question "<Frage mit Optionen>"`.
 
+Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
+
 ## Vorher lesen
-1. `.kiro/specs/<feature>/requirements.md`, `design.md`, `tasks.md` und die Bilder in `assets/` (verbindlich ist, was `requirements.md` dazu sagt)
-2. `.kiro/steering/tech.md` und `structure.md` sind verbindlich; Stack-Packs unter `/factory/workflows/kiro/stacks/<name>.md`
+1. `.DTG-Factory/specs/<feature>/requirements.md`, `design.md`, `tasks.md` und die Bilder in `assets/` (verbindlich ist, was `requirements.md` dazu sagt)
+2. `.DTG-Factory/steering/tech.md` und `structure.md` sind verbindlich; Stack-Packs unter `/factory/workflows/kiro/stacks/<name>.md`
 3. `.factory/setup.json` (install, dev, checks)
 4. Was es schon gibt: `git ls-files | head -200`; vorhandene Komponenten wiederverwenden
 

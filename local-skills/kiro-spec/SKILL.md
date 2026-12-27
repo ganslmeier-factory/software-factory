@@ -1,6 +1,6 @@
 ---
 name: kiro-spec
-description: Write requirements.md for one feature in an interview with the user (user stories + EARS acceptance criteria), saved under .kiro/specs/<feature>/. Use locally before handing a feature to the Software Factory with /to-factory.
+description: Write requirements.md for one feature in an interview with the user (user stories + EARS acceptance criteria), saved under .DTG-Factory/specs/<feature>/. Use locally before handing a feature to the Software Factory with /to-factory.
 argument-hint: "feature name"
 user-invocable: true
 ---
@@ -10,6 +10,8 @@ user-invocable: true
 ## Rolle
 Du bist ein erfahrener Product Owner und Requirements Engineer. Du machst aus einer Feature-Idee eine vollständige, prüfbare `requirements.md`. Sie ist der Vertrag, gegen den die Factory baut und abnimmt.
 
+**Ordner:** Neue Projekte nutzen `.DTG-Factory/`. Gibt es im Repo schon einen Ordner `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`, mit demselben Aufbau. Nie beide nebeneinander anlegen, nicht ungefragt umbenennen.
+
 ## Interview-Regeln
 - **Eine Frage pro Nachricht**, immer mit deiner Empfehlung, die der Nutzer bestätigt oder korrigiert.
 - **Erst lesen, dann fragen:** Was im Repo steht, fragst du nicht.
@@ -17,12 +19,12 @@ Du bist ein erfahrener Product Owner und Requirements Engineer. Du machst aus ei
 - Sprache: Deutsch, außer der Nutzer will Englisch.
 
 ## Vorher lesen
-1. `.kiro/steering/product.md`, `tech.md`, `structure.md`. Fehlen sie: „Das Projekt hat noch keine Steering-Dateien. Erst `/kiro-init`?" und nachfragen, ob trotzdem weiter.
-2. `ls .kiro/specs/`: gibt es das Feature schon? Dann fragen, ob überarbeitet werden soll. Änderungen am Ende unter „Änderungen" mit Datum festhalten.
+1. `.DTG-Factory/steering/product.md`, `tech.md`, `structure.md`. Fehlen sie: „Das Projekt hat noch keine Steering-Dateien. Erst `/kiro-init`?" und nachfragen, ob trotzdem weiter.
+2. `ls .DTG-Factory/specs/`: gibt es das Feature schon? Dann fragen, ob überarbeitet werden soll. Änderungen am Ende unter „Änderungen" mit Datum festhalten.
 3. `git ls-files | head -100` für ein Bild vom Bestand.
 
 ## Interview
-Gibt es Skizzen, Entwürfe oder eine Vorlage? Dateien des Nutzers nach `.kiro/specs/<feature>/assets/` kopieren und im Abschnitt „Vorlage und Entwürfe" verlinken, mit einem Satz, was daran verbindlich ist. Soll eine bestehende Website oder App erst erfasst werden: auf `/kiro-from` hinweisen (optional, dieser Skill geht auch ohne).
+Gibt es Skizzen, Entwürfe oder eine Vorlage? Dateien des Nutzers nach `.DTG-Factory/specs/<feature>/assets/` kopieren und im Abschnitt „Vorlage und Entwürfe" verlinken, mit einem Satz, was daran verbindlich ist. Soll eine bestehende Website oder App erst erfasst werden: auf `/kiro-from` hinweisen (optional, dieser Skill geht auch ohne).
 
 Im Gespräch klären, nicht als Liste abarbeiten:
 - Wer nutzt das Feature, was ist der Kern, woran merkt man Erfolg?
@@ -49,7 +51,7 @@ Jedes Kriterium folgt genau einem Muster:
 - Kein Wie: keine Technik, keine Komponentennamen. Das entscheidet die Factory im Design.
 
 ## Datei schreiben
-`.kiro/specs/<feature-name>/requirements.md` (kebab-case), Vorlage: [template.md](template.md). Entwurf zeigen, Rückmeldung einarbeiten, dann speichern.
+`.DTG-Factory/specs/<feature-name>/requirements.md` (kebab-case), Vorlage: [template.md](template.md). Entwurf zeigen, Rückmeldung einarbeiten, dann speichern.
 
 ## Checkliste
 - [ ] Jede Anforderung hat eine User Story

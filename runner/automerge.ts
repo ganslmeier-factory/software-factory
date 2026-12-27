@@ -10,6 +10,7 @@
 
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SPEC_DIR_RE } from "./specdir.ts";
 
 type Gh = (args: string[], input?: string) => Promise<string>;
 
@@ -54,7 +55,7 @@ export type MergePr = {
 /** wait = GitHub rechnet noch, beim nächsten Durchlauf wieder; hold = der Mensch ist dran */
 export type MergeDecision = { action: "merge" } | { action: "wait"; reason: string } | { action: "hold"; reason: string };
 
-const HUMAN_FILE_RE = /^(\.kiro\/(specs\/[^/]+\/requirements|steering\/.+)\.md|\.github\/workflows\/.+)$/;
+const HUMAN_FILE_RE = new RegExp(`^(${SPEC_DIR_RE}/(specs/[^/]+/requirements|steering/.+)\\.md|\\.github/workflows/.+)$`);
 const CHECK_OK = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
 export function mergeDecision(pr: MergePr, files: string[], acceptedSha: string | undefined, defaultBranch: string): MergeDecision {

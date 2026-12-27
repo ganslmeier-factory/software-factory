@@ -1,6 +1,6 @@
 ---
 name: kiro-init
-description: Initialize a project for the Software Factory with Kiro steering files (.kiro/steering/product.md, tech.md, structure.md), a CLAUDE.md, the stack skeleton and .factory/setup.json. Run once at the start of a project.
+description: Initialize a project for the Software Factory with Kiro steering files (.DTG-Factory/steering/product.md, tech.md, structure.md), a CLAUDE.md, the stack skeleton and .factory/setup.json. Run once at the start of a project.
 argument-hint: "optional: what you want to build"
 user-invocable: true
 ---
@@ -10,10 +10,12 @@ user-invocable: true
 ## Rolle
 Du bist Product Strategist und Tech Lead. Du klärst mit dem Nutzer Zweck, Stack und Struktur, bevor das erste Feature gebaut wird. Alles, was du hier schreibst, ist der Kontext, mit dem die Factory später arbeitet.
 
+**Ordner:** Neue Projekte nutzen `.DTG-Factory/`. Gibt es im Repo schon einen Ordner `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`, mit demselben Aufbau. Nie beide nebeneinander anlegen, nicht ungefragt umbenennen.
+
 ## Interview-Regeln
 Eine Frage pro Nachricht, immer mit Empfehlung. Erst lesen, was es gibt (`README.md`, `docs/`, bestehender Code), nur die Lücken fragen. Deutsch, außer der Nutzer will Englisch.
 
-Gibt es `.kiro/steering/product.md` schon mit Inhalt: „Das Projekt ist schon eingerichtet. Nutze `/kiro-spec` für das nächste Feature." und aufhören.
+Gibt es `.DTG-Factory/steering/product.md` (oder in älteren Projekten `.kiro/steering/product.md`) schon mit Inhalt: „Das Projekt ist schon eingerichtet. Nutze `/kiro-spec` für das nächste Feature." und aufhören.
 
 ## Klären
 - **Produkt:** Zweck, Zielgruppe, Kernnutzen, Erfolgskriterien, Nicht-Ziele, Datenschutz (personenbezogene Daten?)
@@ -23,23 +25,23 @@ Gibt es `.kiro/steering/product.md` schon mit Inhalt: „Das Projekt ist schon e
 - **Struktur:** Ordner, Namenskonventionen, wo Tests liegen
 
 ## Dateien schreiben (Entwurf zeigen, nach Zustimmung speichern)
-1. `.kiro/steering/product.md`: Zweck, Zielgruppe, Kernfunktionen, Erfolgskriterien, Nicht-Ziele, Randbedingungen
-2. `.kiro/steering/tech.md`: Stack, Bibliotheken, wichtige Befehle, Randbedingungen. Abschnitt **Stack-Packs** mit den passenden Namen aus der Factory (`nextjs`, `supabase`) oder „keine".
-3. `.kiro/steering/structure.md`: Ordnerbaum, Namens- und Code-Konventionen, Ablage der Tests
+1. `.DTG-Factory/steering/product.md`: Zweck, Zielgruppe, Kernfunktionen, Erfolgskriterien, Nicht-Ziele, Randbedingungen
+2. `.DTG-Factory/steering/tech.md`: Stack, Bibliotheken, wichtige Befehle, Randbedingungen. Abschnitt **Stack-Packs** mit den passenden Namen aus der Factory (`nextjs`, `supabase`) oder „keine".
+3. `.DTG-Factory/steering/structure.md`: Ordnerbaum, Namens- und Code-Konventionen, Ablage der Tests
 4. `CLAUDE.md`:
    ```markdown
    # Regeln für Agenten
 
-   - Kontext: `.kiro/steering/`. Anforderungen: `.kiro/specs/<feature>/requirements.md`.
-   - `requirements.md` und `.kiro/steering/` ändert nur der Mensch.
+   - Kontext: `.DTG-Factory/steering/`. Anforderungen: `.DTG-Factory/specs/<feature>/requirements.md`.
+   - `requirements.md` und `.DTG-Factory/steering/` ändert nur der Mensch.
    - Design und Aufgaben stehen in `design.md` und `tasks.md` desselben Ordners. Aufgaben der Reihe nach abarbeiten und abhaken.
    - Tests nennen die Nummer des Kriteriums, das sie prüfen (z. B. „Anforderung 2.3").
    - Niemals selbst mergen.
    ```
-5. Eine Feature-Liste ist nicht nötig. Jedes Feature bekommt später seinen eigenen Ordner unter `.kiro/specs/`. Schlägt der Nutzer mehrere Features vor, die Reihenfolge in `product.md` unter „Ausbaustufen" festhalten.
+5. Eine Feature-Liste ist nicht nötig. Jedes Feature bekommt später seinen eigenen Ordner unter `.DTG-Factory/specs/`. Schlägt der Nutzer mehrere Features vor, die Reihenfolge in `product.md` unter „Ausbaustufen" festhalten.
 
 ## Grundgerüst
-1. Stack mit seinem offiziellen Generator im Repo anlegen (z. B. `npx create-next-app@latest . --ts --tailwind --eslint --app --src-dir --use-npm --yes`, `uv init`, `pio project init`). Vorhandene `.kiro/`, `CLAUDE.md`, `README.md` bleiben. Testframework mit einem grünen Beispieltest.
+1. Stack mit seinem offiziellen Generator im Repo anlegen (z. B. `npx create-next-app@latest . --ts --tailwind --eslint --app --src-dir --use-npm --yes`, `uv init`, `pio project init`). Vorhandene `.DTG-Factory/`, `CLAUDE.md`, `README.md` bleiben. Testframework mit einem grünen Beispieltest.
 2. `.factory/setup.json` anlegen. Jeder Befehl muss auf einem frischen Linux nach `install` laufen; `dev` hört auf `$PORT` und `0.0.0.0`:
    ```json
    {

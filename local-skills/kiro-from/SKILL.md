@@ -13,6 +13,8 @@ Du bist Requirements Engineer. Aus einer bestehenden Website oder App machst du 
 
 Dieser Skill ist ein zusätzlicher Weg. `/kiro-spec` ohne Vorlage bleibt der Standard und funktioniert unabhängig davon.
 
+**Ordner:** Neue Projekte nutzen `.DTG-Factory/`. Gibt es im Repo schon einen Ordner `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`, mit demselben Aufbau. Nie beide nebeneinander anlegen, nicht ungefragt umbenennen.
+
 ## Regeln
 - **Nur erfassen, nie bauen.** Kein `craft-anything-cli rebuild`, kein Build-Schritt, kein Deep-Modus (`--deep`), kein Disassembler. Ausschließlich Clean-Room: was ein Besucher sieht.
 - **Nichts außerhalb der Vorlage tun:** keine Logins, keine Formulare absenden, keine Käufe, keine Konten. Hinter einem Login nur, was der Nutzer selbst als Screenshot liefert.
@@ -26,7 +28,7 @@ Frage zuerst:
 > 2. Fremde Vorlage, nur als Inspiration"
 
 - **1:** Screenshots dürfen als Referenz in `assets/`.
-- **2:** Nur Abläufe, Struktur und Funktionen beschreiben. Keine fremden Texte, Bilder, Logos oder Screenshots ins Repo; Gestaltung kommt aus `.kiro/steering/` des Projekts. Kurz sagen: „Ich bin kein Anwalt; bei kommerziellen Vorlagen lohnt im Zweifel eine Klärung."
+- **2:** Nur Abläufe, Struktur und Funktionen beschreiben. Keine fremden Texte, Bilder, Logos oder Screenshots ins Repo; Gestaltung kommt aus `.DTG-Factory/steering/` des Projekts. Kurz sagen: „Ich bin kein Anwalt; bei kommerziellen Vorlagen lohnt im Zweifel eine Klärung."
 
 Dann: Feature-Name (kebab-case) und Umfang („ganze Seite" oder „nur der Bestellablauf").
 
@@ -60,13 +62,13 @@ Aus der Erfassung eine knappe Liste bauen und dem Nutzer zeigen:
 ## 4. Durchgehen
 Bereich für Bereich mit Empfehlung fragen: **übernehmen**, **ändern** (wie?) oder **weglassen**. Danach:
 - Was darüber hinaus neu dazukommt
-- Was an der Vorlage verbindlich ist (z. B. Seitenstruktur, Reihenfolge) und was nur Anhaltspunkt (Farben, Abstände: kommen aus `.kiro/steering/`)
+- Was an der Vorlage verbindlich ist (z. B. Seitenstruktur, Reihenfolge) und was nur Anhaltspunkt (Farben, Abstände: kommen aus `.DTG-Factory/steering/`)
 - Design-Freigabe `ja` oder `nein` (Empfehlung: `ja`, wenn die Vorlage stark prägt)
 
 ## 5. Schreiben
-`.kiro/specs/<feature>/requirements.md` nach der Vorlage des Skills `kiro-spec` (`~/.claude/skills/kiro-spec/template.md`), alle Regeln für EARS-Kriterien gelten dort genauso. Zusätzlich:
+`.DTG-Factory/specs/<feature>/requirements.md` nach der Vorlage des Skills `kiro-spec` (`~/.claude/skills/kiro-spec/template.md`), alle Regeln für EARS-Kriterien gelten dort genauso. Zusätzlich:
 - Abschnitt „Vorlage und Entwürfe": Quelle, Datum, Modus „Clean-Room", verbindlich / Anhaltspunkt
-- Bei eigener oder erlaubter Vorlage: höchstens 6 aussagekräftige Screenshots nach `.kiro/specs/<feature>/assets/` (PNG oder JPG, je unter 1 MB, Dateiname nach Inhalt und Breite, z. B. `startseite-390.png`) und im Abschnitt verlinken
+- Bei eigener oder erlaubter Vorlage: höchstens 6 aussagekräftige Screenshots nach `.DTG-Factory/specs/<feature>/assets/` (PNG oder JPG, je unter 1 MB, Dateiname nach Inhalt und Breite, z. B. `startseite-390.png`) und im Abschnitt verlinken
 - Bei fremder Vorlage: keine Screenshots, keine Texte des Originals; Abläufe in eigenen Worten
 - Kein Kriterium der Form „wie im Original". Jedes Kriterium beschreibt beobachtbares Verhalten mit Grenzwert, wo es um Mengen, Zeiten oder Größen geht.
 

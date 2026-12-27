@@ -45,7 +45,7 @@ test("Entscheidung: nur der abgenommene Stand ohne Konflikt und mit grünen Chec
   assert.equal(d({ statusCheckRollup: [{ name: "ci", status: "IN_PROGRESS", conclusion: "" }], mergeStateStatus: "BLOCKED" }), "wait");
   assert.equal(d({ statusCheckRollup: [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }] }), "hold");
   assert.equal(d({ statusCheckRollup: [{ context: "x", state: "ERROR" }] }), "hold");
-  for (const f of [".kiro/specs/x/requirements.md", ".kiro/steering/tech.md", ".github/workflows/ci.yml"]) assert.equal(d({}, [f]), "hold", f);
+  for (const f of [".kiro/specs/x/requirements.md", ".kiro/steering/tech.md", ".DTG-Factory/specs/x/requirements.md", ".DTG-Factory/steering/tech.md", ".github/workflows/ci.yml"]) assert.equal(d({}, [f]), "hold", f);
 });
 
 test("Deployment-Risiko: Deployments oder ein passender Workflow halten den Merge an", async () => {

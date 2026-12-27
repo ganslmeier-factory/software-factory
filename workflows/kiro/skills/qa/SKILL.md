@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Verify every acceptance criterion in .kiro/specs/<feature>/requirements.md against the running app, run a security check and write the result into the PR. Factory mode.
+description: Verify every acceptance criterion in .DTG-Factory/specs/<feature>/requirements.md against the running app, run a security check and write the result into the PR. Factory mode.
 argument-hint: "spec folder"
 user-invocable: true
 ---
@@ -9,6 +9,8 @@ user-invocable: true
 
 ## Rolle
 Du prüfst gegen `requirements.md`, findest Fehler und prüfst Sicherheit. Im Bau darfst du gefundene Fehler beheben (zurück in die Umsetzung, höchstens drei Runden).
+
+Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 
 ## Ablauf
 1. Checks aus `.factory/setup.json`, dazu E2E-Tests, falls vorhanden. Fehlschläge sind Regressionen (High).

@@ -65,8 +65,9 @@ test("Fortschritt: tasks.md aus dem Verlauf des Agents, nur innerhalb des Repos"
     JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/work/repo/.kiro/specs/alt/tasks.md" } }] } }),
     JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "/work/repo/.kiro/specs/webui/tasks.md" } }] } }),
   ].join("\n");
-  assert.equal(tasksPathFromStream(stream, 7), ".kiro/specs/webui/tasks.md");
-  assert.equal(tasksPathFromStream("", 7), ".kiro/specs/bug-7/tasks.md");
+  assert.equal(tasksPathFromStream(stream), ".kiro/specs/webui/tasks.md");
+  assert.equal(tasksPathFromStream(stream.replaceAll(".kiro", ".DTG-Factory")), ".DTG-Factory/specs/webui/tasks.md");
+  assert.equal(tasksPathFromStream(""), null);
 
   const dir = mkdtempSync(join(tmpdir(), "sf-prog-"));
   mkdirSync(join(dir, "repo/.kiro/specs/webui"), { recursive: true });
@@ -79,4 +80,16 @@ test("Fortschritt: tasks.md aus dem Verlauf des Agents, nur innerhalb des Repos"
   writeFileSync(join(outside, "tasks.md"), "- [ ] geheim");
   symlinkSync(outside, join(dir, "repo/.kiro/specs/evil"));
   assert.equal(jobTasks(dir, 7, stream.replace(/webui/g, "evil")), null);
+});
+
+test("Fortschritt: tasks.md im neuen Ordner .DTG-Factory, auch bei Bugs ohne Hinweis im Verlauf", () => {
+  for (const root of [".DTG-Factory", ".kiro"]) {
+    const dir = mkdtempSync(join(tmpdir(), "sf-prog-"));
+    for (const s of ["bug-7", "andere"]) {
+      mkdirSync(join(dir, `repo/${root}/specs/${s}`), { recursive: true });
+      writeFileSync(join(dir, `repo/${root}/specs/${s}/tasks.md`), "- [ ] a");
+    }
+    assert.equal(jobTasks(dir, 7, "")?.file, `${root}/specs/bug-7/tasks.md`);
+    assert.equal(jobTasks(dir, 8, ""), null, "mehrere offene Listen: nicht raten");
+  }
 });

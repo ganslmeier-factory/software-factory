@@ -10,7 +10,7 @@ Design-Freigabe: nein
 - Quelle: <URL, App oder „eigene Skizze“>, erfasst am <JJJJ-MM-TT>
 - Bilder: ![Startseite](assets/startseite-1440.png)
 - Verbindlich: <z. B. Seitenstruktur und Reihenfolge der Abschnitte>
-- Nur Anhaltspunkt: <z. B. Farben, Abstände; Gestaltung nach .kiro/steering/>
+- Nur Anhaltspunkt: <z. B. Farben, Abstände; Gestaltung nach .DTG-Factory/steering/>
 
 ## Anforderungen
 

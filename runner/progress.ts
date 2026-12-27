@@ -6,6 +6,7 @@
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 import { readJobFile } from "./main.ts";
+import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 
 export type ProgressPhase = "spec" | "check" | "design" | "build" | "accept";
 
@@ -52,16 +53,16 @@ export function parseTasks(md: string): Task[] {
 
 /**
  * Welche tasks.md der Job gerade abarbeitet. Der Build-Agent liest und hakt sie ab, daher steht der Pfad in seinem
- * claude.jsonl. Gilt die zuletzt genannte. Ohne Treffer: .kiro/specs/bug-<issue>/tasks.md, falls vorhanden.
+ * claude.jsonl. Gilt die zuletzt genannte, ohne Treffer null.
  */
-export function tasksPathFromStream(stream: string, issue: number): string | null {
+export function tasksPathFromStream(stream: string): string | null {
   let found: string | null = null;
-  const re = /\.kiro\/specs\/([A-Za-z0-9._-]+)\/tasks\.md/g;
+  const re = new RegExp(`${SPEC_DIR_RE}/specs/[A-Za-z0-9._-]+/tasks\\.md`, "g");
   for (const line of stream.split("\n")) {
     if (!line.includes("tasks.md") || !line.includes('"tool_use"')) continue;
-    for (const m of line.matchAll(re)) found = `.kiro/specs/${m[1]}/tasks.md`;
+    for (const m of line.matchAll(re)) found = m[0];
   }
-  return found ?? `.kiro/specs/bug-${issue}/tasks.md`;
+  return found;
 }
 
 export type JobProgress = {
@@ -128,16 +129,15 @@ export function estimateProgress(opts: {
 /** Liest tasks.md eines laufenden Jobs aus seinem Arbeitsordner (Repo unter <jobDir>/repo). */
 export function jobTasks(dir: string, issue: number, stream: string): { file: string; tasks: Task[] } | null {
   const repo = join(dir, "repo");
-  let rel = tasksPathFromStream(stream, issue);
-  if (rel && !existsSync(join(repo, rel))) rel = null;
+  const seen = tasksPathFromStream(stream);
+  const candidates = seen ? [seen] : SPEC_DIRS.map((d) => `${d}/specs/bug-${issue}/tasks.md`);
+  let rel = candidates.find((f) => existsSync(join(repo, f)));
   if (!rel) {
     // Letzter Ausweg: genau eine tasks.md mit offenen Aufgaben im Repo
-    try {
-      const specs = join(repo, ".kiro", "specs");
-      const open = readdirSync(specs).map((d) => `.kiro/specs/${d}/tasks.md`)
-        .filter((f) => { try { return statSync(join(repo, f)).isFile() && parseTasks(readJobFile(join(repo, f), 200_000) ?? "").some((t) => !t.done && !t.human); } catch { return false; } });
-      if (open.length === 1) rel = open[0];
-    } catch {}
+    const list = (dir: string) => { try { return readdirSync(join(repo, dir, "specs")).map((d) => `${dir}/specs/${d}/tasks.md`); } catch { return []; } };
+    const open = SPEC_DIRS.flatMap(list)
+      .filter((f) => { try { return statSync(join(repo, f)).isFile() && parseTasks(readJobFile(join(repo, f), 200_000) ?? "").some((t) => !t.done && !t.human); } catch { return false; } });
+    if (open.length === 1) rel = open[0];
   }
   if (!rel) return null;
   // Nur Dateien innerhalb des Repos lesen, auch wenn ein Ordner darin ein Symlink ist
