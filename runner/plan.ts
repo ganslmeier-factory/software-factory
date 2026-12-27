@@ -10,17 +10,20 @@
 //   - [ ] M1 IVR
 //
 // [x] fertig, [~] in Arbeit, [ ] offen, [!] blockiert. "#14" am Zeilenende verknüpft den Schritt mit Issue 14 (mehrere: "#14 #15").
+// "(braucht: M1, M5c)" vor den Issue-Verweisen nennt Schritte, die vorher fertig sein müssen. Die Factory prüft den Schritt
+// erst, wenn sie gemergt sind (siehe unmetNeeds in picks.ts), statt ihn mangels Vorgänger abzulehnen.
 // "(aktuell)" an einer Phase markiert, wo das Projekt steht. Fehlt die Markierung, gilt die erste Phase mit offenen Schritten.
 
 export const PLAN_FILE = "PLAN.md";
 
 export type StepStatus = "done" | "doing" | "open" | "blocked";
-export type PlanStep = { id: string; text: string; status: StepStatus; issue?: number; issues?: number[] };
+export type PlanStep = { id: string; text: string; status: StepStatus; issue?: number; issues?: number[]; needs?: string[] };
 export type PlanPhase = { title: string; current: boolean; steps: PlanStep[] };
 export type Plan = { title: string; phases: PlanPhase[] };
 
 const MARKS: Record<string, StepStatus> = { x: "done", X: "done", "~": "doing", " ": "open", "!": "blocked" };
 const CURRENT_RE = /\s*\((aktuell|current)\)\s*$/i;
+const NEEDS_RE = /\s*\((?:braucht|needs)\s*:?\s*([^)]+)\)\s*$/i;
 
 export function parsePlan(md: string): Plan {
   const plan: Plan = { title: "", phases: [] };
@@ -49,8 +52,15 @@ export function parsePlan(md: string): Plan {
     let ref: RegExpMatchArray | null;
     while ((ref = text.match(/\s\(?#(\d{1,7})\)?$/))) { issues.unshift(Number(ref[1])); text = text.slice(0, ref.index).trimEnd(); }
     if (issues.length) issue = issues[issues.length - 1];
+    // Vorgänger: "(braucht: M1, M5c)" bzw. "(needs: M1)" am Ende des Texts
+    let needs: string[] = [];
+    const dep = text.match(NEEDS_RE);
+    if (dep) {
+      needs = dep[1].split(/[,;\s]+/).map((x) => x.replace(/\*\*/g, "").trim()).filter((x) => /^[A-Z]{1,3}\d{1,3}[a-z]?$/.test(x));
+      text = text.slice(0, dep.index).trimEnd();
+    }
     const id = text.match(/^\*{0,2}([A-Z]{1,3}\d{1,3}[a-z]?)\b/)?.[1] ?? "";
-    phase.steps.push({ id, text: text.replace(/\*\*/g, ""), status: MARKS[item[1]], issue, ...(issues.length > 1 ? { issues } : {}) });
+    phase.steps.push({ id, text: text.replace(/\*\*/g, ""), status: MARKS[item[1]], issue, ...(issues.length > 1 ? { issues } : {}), ...(needs.length ? { needs } : {}) });
   }
   plan.phases = plan.phases.filter((p) => p.steps.length || p.title);
   if (!plan.phases.some((p) => p.current)) {
@@ -78,7 +88,7 @@ export const noPlanText = (repo: string) => [
   `## S1 MVP (aktuell)`,
   `- [x] M1 Erster Schritt`,
   `- [~] M2 Zweiter Schritt #${"<issue>"}`,
-  `- [ ] M3 Dritter Schritt`,
+  `- [ ] M3 Dritter Schritt (braucht: M2)`,
   "```",
-  `\`[x]\` fertig, \`[~]\` in Arbeit, \`[ ]\` offen, \`[!]\` blockiert. Sobald die Datei da ist, geht es hier von selbst weiter.`,
+  `\`[x]\` fertig, \`[~]\` in Arbeit, \`[ ]\` offen, \`[!]\` blockiert. \`(braucht: M2)\` lässt einen Schritt warten, bis M2 gemergt ist. Sobald die Datei da ist, geht es hier von selbst weiter.`,
 ].join("\n");

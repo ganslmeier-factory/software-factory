@@ -242,3 +242,20 @@ test("Runner: Spec entsteht außerhalb des Nachtfensters, nach dem Merge wartet 
     assert.deepEqual(jobs(), ["PHASE=check BRANCH=factory/92 sf.auto=1"]);
   } finally { (globalThis as any).Bun = saved; consoleState.plans.clear(); consoleState.issues.clear(); consoleState.openIssues.clear(); }
 });
+
+test("Vorgänger: wartet, bis die Issues des Vorgängers geschlossen oder der Schritt abgehakt ist", async () => {
+  const { unmetNeeds, waitText } = await import("./picks.ts");
+  const { parsePlan } = await import("./plan.ts");
+  const plan = parsePlan("## S\n- [~] M1 Basis #10\n- [ ] M2 Aufbau (braucht: M1, M9, X5) #11\n- [x] M9 fertig\n- [ ] M5 ohne Issue\n- [ ] M6 (braucht: M5) #12\n");
+  const issue = (n: number) => ({ number: n, title: "", url: "", body: "", labels: [{ name: "factory" }] });
+  // M1 noch offen, M9 abgehakt, X5 unbekannt
+  assert.deepEqual(unmetNeeds(plan, 11, [issue(10), issue(11)]), [{ id: "M1", issues: [10] }]);
+  // #10 geschlossen: kein Vorgänger mehr offen
+  assert.deepEqual(unmetNeeds(plan, 11, [issue(11)]), []);
+  // Vorgänger ohne Issue und ohne Haken bleibt offen
+  assert.deepEqual(unmetNeeds(plan, 12, [issue(12)]), [{ id: "M5", issues: [] }]);
+  // Ohne geladene Issues oder ohne Plan hält nichts an
+  assert.deepEqual(unmetNeeds(plan, 11, undefined), []);
+  assert.deepEqual(unmetNeeds(undefined, 11, []), []);
+  assert.match(waitText([{ id: "M1", issues: [10] }, { id: "M5", issues: [] }]), /M1 \(#10\), M5 \(noch ohne Issue\)/);
+});
