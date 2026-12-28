@@ -96,6 +96,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 .proj{display:flex;flex-wrap:wrap;gap:8px}.proj:empty{display:none}.proj button{font:inherit;font-weight:600;padding:6px 14px;border-radius:var(--radius-pill);border:1px solid var(--border-2);background:none;color:var(--fg2);cursor:pointer}.proj button[aria-pressed=true]{background:var(--accent);color:var(--accent-fg)}
 .rl{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--border-1)}.rl>:first-child{flex:1 1 260px;min-width:0}.rl>:last-child{flex:1 1 260px;min-width:0}.rl select,.rl input[type=text]{width:100%}.rl strong{color:var(--fg1)}
 #t-run{min-width:640px}.ox{overflow-x:auto}
+@media(max-width:700px){#t-run{display:block;min-width:0}#t-run tr{display:flex;flex-wrap:wrap;gap:8px 16px;padding:12px 0}#t-run td{display:block;padding:0}#t-run td:first-child,#t-run td.prog,#t-run td[colspan]{width:100%;min-width:0}#t-run tr.sub{padding-top:0}#t-run tr:not(:has(+tr.sub)):not(:last-child){border-bottom:1px solid var(--border-1)}#t-run tr td{border-bottom:0}}
 .narrow{max-width:900px}
 @media (max-width:1340px){header,nav,main{padding-left:24px;padding-right:24px}}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}header{flex-wrap:wrap}.stamp{text-align:left}nav{overflow-x:auto}}
@@ -117,13 +118,13 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
     <div class="card"><div class="ph" style="margin:0"><h2>${LEAD_NAME}, Projektleiter</h2><span class="muted" id="lead-at"></span></div><div id="lead"></div><div id="lead-chat" style="margin-top:auto"></div></div>
     <div class="card"><h2>Du bist dran</h2><ul class="turns" id="turns"></ul><p class="foot" id="turns-foot"></p></div>
   </div>
+  <div class="card ox"><h2>Läuft gerade</h2><table><tbody id="t-run"></tbody></table></div>
   <div class="ph"><h2 id="plan-title">Abarbeitungsplan</h2><div class="legend">
     <span><i class="run"></i>läuft</span><span><i class="ready"></i>bereit</span><span><i class="wait"></i>wartet</span><span><i class="stuck"></i>stockt</span>
     <span><svg width="14" height="16" viewBox="0 0 14 16" aria-hidden="true"><path d="M2 1v14M2 2h10l-3 3.5L12 9H2" stroke-width="1.6" stroke-linejoin="round"></path></svg>dir zeitlich wichtig</span></div></div>
   <p class="msg" id="m-plan" role="status" style="margin:0 0 8px"></p>
   <div class="treewrap"><div class="scroll" id="scroll"><div class="tree" id="tree"></div></div><aside class="side" id="side" aria-live="polite"></aside></div>
   <p class="hint" id="plan-foot" style="margin-bottom:24px"></p>
-  <div class="card ox"><h2>Läuft gerade</h2><table><tbody id="t-run"></tbody></table></div>
   <div class="card" id="c-other"><h2>Aufgaben ohne Plan-Schritt</h2><table><tbody id="t-other"></tbody></table></div>
 </section>
 <section id="betrieb" hidden><div class="narrow">
