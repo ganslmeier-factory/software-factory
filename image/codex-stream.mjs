@@ -8,6 +8,8 @@
 /** Ordnet eine Fehlermeldung von OpenAI ein: Darauf reagiert der Runner (Schlüssel statt Plus, ältere Version). */
 export function errorKind(text) {
   const t = String(text ?? "").toLowerCase();
+  // Vor usage_limit: Die Sperrmeldung rät zum Umformulieren, das ist kein Kontingent
+  if (/flagged for possible (cyber ?security|cyber|safety|policy)|content was flagged|cyber_policy|safety_block|blocked by (our )?(safety|usage) polic/.test(t)) return "safety";
   if (/model_not_found|model is not supported|not supported when using codex with a chatgpt account|does not exist or you do not have access/.test(t)) return "model_not_found";
   if (/usage limit|usage_limit|rate limit reached for|quota|insufficient_quota|you've hit your|try again in|purchase more credits|upgrade to pro/.test(t)) return "usage_limit";
   if (/\b401\b|unauthorized|refresh token|token (is )?(expired|invalid)|not logged in|please log in|login required|invalid_api_key|incorrect api key/.test(t)) return "auth";

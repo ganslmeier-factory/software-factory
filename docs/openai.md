@@ -10,7 +10,7 @@ In der Konsole unter **Rollen** die Gruppe „OpenAI“ wählen oder in der Conf
 
 ```json
 "models": { "check": "openai:sol", "build": "claude-sonnet-5-6" },
-"openai": { "fallbackKey": true, "keyBudgetUsdPerMonth": 20, "maxParallel": 2 }
+"openai": { "fallbackKey": true, "keyBudgetUsdPerMonth": 20, "maxParallel": 2, "safetyFallback": "claude-opus-5-6" }
 ```
 
 - `openai:astra`, `openai:sol`, `openai:terra`, `openai:luna`: immer die neueste Version der Familie. Der Runner holt einmal am Tag
@@ -34,6 +34,13 @@ Reihenfolge je Lauf: Plus → Schlüssel (solange `keyBudgetUsdPerMonth` im Kale
 
 Meldet Codex „Kontingent aufgebraucht“ oder eine ungültige Anmeldung, pausiert Plus 1 bzw. 6 Stunden und die Station startet
 ohne Fehlschlag neu auf dem nächsten Weg (höchstens zweimal je Issue). Dasselbe gilt, wenn OpenAI eine Modellversion ablehnt.
+
+Sperrt OpenAI einen Lauf als mögliches Sicherheitsrisiko („flagged for possible cybersecurity risk“), ist das bei Factory-Aufgaben
+meist ein Fehlalarm (etwa bei einer Telefonanlage oder Netzwerk-Code). Die Station startet dann ohne Fehlschlag **einmal** neu mit
+`openai.safetyFallback` (Standard `claude-opus-5-6`, nur Claude-Modelle). Das Issue bekommt einen Kommentar dazu, der Bericht
+(`runs/*.json`, `metrics.jsonl`) vermerkt `fallback: "safety-blocked"` am gesperrten und `fallback: "safety"` am wiederholten Lauf.
+Sperrt OpenAI dieselbe Station desselben Issues ein zweites Mal, gilt das als normaler Fehlschlag. Danach läuft wieder das
+eingestellte OpenAI-Modell.
 
 ## Was der Runner speichert
 

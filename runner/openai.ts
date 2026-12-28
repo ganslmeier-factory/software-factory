@@ -27,7 +27,12 @@ export type OpenAIConfig = {
   maxParallel?: number;
   /** Preise je Modell überschreiben: { "gpt-6.2-sol": [2, 0.2, 10] } */
   prices?: Record<string, [number, number, number]>;
+  /** Sperrt OpenAI einen Lauf fälschlich als Sicherheitsrisiko, wiederholt ihn die Factory einmal mit diesem Claude-Modell. Standard: claude-opus-5-6 */
+  safetyFallback?: string;
 };
+
+/** Ersatzmodell für den Fall, dass OpenAI einen Lauf als Sicherheitsrisiko sperrt */
+export const SAFETY_FALLBACK = "claude-opus-5-6";
 
 export const CODEX_DIR = process.env.FACTORY_CODEX_DIR ?? "/var/lib/software-factory/codex";
 const VERSIONED = /^gpt-(\d+(?:\.\d+)?)-([a-z]+)$/;
@@ -101,6 +106,8 @@ export const plusBlocked = (s: OpenAIState, now = Date.now()) => !!s.plusBlocked
 
 /** Was ein Codex-Lauf über seinen Fehler gemeldet hat (error_kind aus codex-stream.mjs) → neuer Zustand */
 export function afterError(s: OpenAIState, kind: string | undefined, model: string, auth: string, now = new Date()): OpenAIState {
+  // Andere Fehler (z. B. safety) ändern nichts am Zustand, sonst sähe es nach einem neuen Weg aus
+  if (kind !== "model_not_found" && !((kind === "usage_limit" || kind === "auth") && auth === "plus")) return s;
   const next = { ...s, rejected: { ...(s.rejected ?? {}) } };
   if (kind === "model_not_found") next.rejected[model] = now.toISOString();
   if ((kind === "usage_limit" || kind === "auth") && auth === "plus") {
@@ -131,7 +138,15 @@ export type AgentChoice = {
   auth: "plus" | "key" | "claude";
   /** Gewählt war OpenAI, es läuft aber Claude (oder ein Hinweis dazu) */
   note?: string;
+  /** safety = Wiederholung mit Claude, weil OpenAI den Lauf als Sicherheitsrisiko gesperrt hat */
+  fallback?: "safety";
 };
+
+/** Wahl für die Wiederholung nach einer Sicherheitssperre von OpenAI */
+export function safetyChoice(openai: OpenAIConfig): AgentChoice {
+  return { agent: "claude", model: openai.safetyFallback ?? SAFETY_FALLBACK, auth: "claude", fallback: "safety",
+    note: "OpenAI hat den letzten Lauf als Sicherheitsrisiko gesperrt, einmalige Wiederholung mit Claude" };
+}
 
 export type ChoiceInput = {
   wanted: string;            // models.<rolle> bzw. model
@@ -183,6 +198,7 @@ export function configWarnings(models: Record<string, string | undefined>, opena
       if ("fallbackKey" in o && typeof o.fallbackKey !== "boolean") out.push("openai.fallbackKey: true oder false");
       if ("keyBudgetUsdPerMonth" in o && !(typeof o.keyBudgetUsdPerMonth === "number" && o.keyBudgetUsdPerMonth >= 0)) out.push("openai.keyBudgetUsdPerMonth: Zahl ab 0");
       if ("maxParallel" in o && !(Number.isInteger(o.maxParallel) && (o.maxParallel as number) >= 1)) out.push("openai.maxParallel: ganze Zahl ab 1");
+      if ("safetyFallback" in o && !validSafetyFallback(o.safetyFallback)) out.push(`openai.safetyFallback: ein Claude-Modell, es gilt ${SAFETY_FALLBACK}`);
     }
   }
   return out;
@@ -196,8 +212,12 @@ export function openaiOf(raw: unknown): OpenAIConfig {
     keyBudgetUsdPerMonth: typeof o.keyBudgetUsdPerMonth === "number" && o.keyBudgetUsdPerMonth >= 0 ? o.keyBudgetUsdPerMonth : 20,
     ...(Number.isInteger(o.maxParallel) && o.maxParallel >= 1 ? { maxParallel: o.maxParallel } : {}),
     ...(typeof o.prices === "object" && o.prices !== null ? { prices: o.prices } : {}),
+    ...(validSafetyFallback(o.safetyFallback) ? { safetyFallback: o.safetyFallback.trim() } : {}),
   };
 }
+
+/** Das Ersatzmodell muss ein Claude-Modell sein: Die Sperre kam ja von OpenAI */
+const validSafetyFallback = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9.\-]{1,60}$/i.test(v.trim()) && !isOpenAI(v.trim());
 
 // ---------- Anmeldung für Jobs ----------
 

@@ -14,7 +14,8 @@
   },
   "openai": {
     "fallbackKey": true,
-    "keyBudgetUsdPerMonth": 20
+    "keyBudgetUsdPerMonth": 20,
+    "safetyFallback": "claude-opus-5-6"
   },
   "designPhase": true,
   "designGate": "spec",
