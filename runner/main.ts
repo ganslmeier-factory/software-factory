@@ -24,6 +24,7 @@ import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 import {
   CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
   openaiOf, plusLoginExists, priceFor, readCatalog, readState, takeBackLogin, writeState, type AgentChoice, type OpenAIConfig,
+  safetyChoice,
 } from "./openai.ts";
 
 export type Config = {
@@ -73,7 +74,9 @@ type Comment = { author: { login: string } | null; body: string; createdAt: stri
 type Issue = { number: number; title: string; body: string; url: string; labels: { name: string }[]; comments: Comment[] };
 export type Container = { name: string; repo: string; issue: number; phase: Phase; mode: string; model?: string; auto?: boolean; running: boolean; startedAt: string; finishedAt: string; exitCode: number;
   /** codex = OpenAI-Modell über Codex CLI, sonst Claude Code. auth: plus, key oder claude */
-  agent?: string; auth?: string };
+  agent?: string; auth?: string;
+  /** safety = Wiederholung mit Claude nach einer Sicherheitssperre von OpenAI */
+  fallback?: string };
 export type Phase = "spec" | "check" | "design" | "build" | "accept";
 /** merge = Standard-Branch ohne Agent hereinholen und prüfen, conflict = ein Agent löst nur den Konflikt (siehe finishMerge) */
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "merge" | "conflict";
@@ -287,6 +290,9 @@ export function redact(text: string, secrets = repoSecrets()): string {
 type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
   /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
   agentSwitches?: number;
+  /** OpenAI hat die Station als Sicherheitsrisiko gesperrt: Sie läuft als Nächstes einmal mit Claude (safetyFallback).
+   *  safetyUsed = Stationen, die diese Wiederholung schon hatten */
+  safetyRetry?: Phase; safetyUsed?: Phase[];
   /** Konflikt eines abgenommenen Pull Requests: auto = Lauf ohne Agent, agent-next = Agent soll ran, agent = Agent läuft.
    *  mergeFrom = der abgenommene Stand, mergeNote = was der Lauf ohne Agent gemeldet hat, merges = Versuche an dieser Aufgabe */
   merging?: "auto" | "agent-next" | "agent"; mergeFrom?: string; mergeNote?: string; merges?: number };
@@ -488,6 +494,7 @@ export async function listContainers(): Promise<Container[]> {
       model: info.Config.Labels["sf.model"],
       auto: info.Config.Labels["sf.auto"] === "1",
       agent: info.Config.Labels["sf.agent"] ?? "claude", auth: info.Config.Labels["sf.auth"] ?? "claude",
+      ...(info.Config.Labels["sf.fallback"] ? { fallback: info.Config.Labels["sf.fallback"] } : {}),
       finishedAt: info.State.FinishedAt,
       running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
     });
@@ -674,6 +681,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${choice.model}`,
     "--label", `sf.auto=${opts.auto ? 1 : 0}`, "--label", `sf.agent=${choice.agent}`, "--label", `sf.auth=${choice.auth}`,
+    ...(choice.fallback ? ["--label", `sf.fallback=${choice.fallback}`] : []),
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
     "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
@@ -854,6 +862,8 @@ async function finishMerge(cfg: Config, c: Container, reason: string | undefined
   await docker(["rm", "-f", c.name]).catch(() => {});
 }
 
+const STATION_NAMES: Record<Phase, string> = { spec: "Spec", check: "Prüfung", design: "Architektur", build: "Umsetzung", accept: "Abnahme" };
+
 async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
   if (c.mode === "merge") return finishMerge(cfg, c, reason, stoppedByHuman);
   const dir = jobDir(cfg, c.repo, c.issue);
@@ -874,7 +884,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   const codex = c.agent === "codex";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `${codex ? "Codex" : "Claude Code"} wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   // Codex: erneuerte Anmeldung übernehmen, Fehler von OpenAI merken. Lag es an Plus oder der Modellversion, startet der Lauf neu mit dem nächsten Weg.
-  let switchAgent = false;
+  let switchAgent = false, safetyRetry = false;
   if (codex) {
     try { if (takeBackLogin(cfg.dataDir, c.name)) log("openai:login-refreshed", { container: c.name }); } catch (e) { log("openai:login-error", { error: String(e).slice(0, 200) }); }
     const kind = typeof result.error_kind === "string" ? result.error_kind : undefined;
@@ -885,6 +895,15 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
       switchAgent = !reason && JSON.stringify(before) !== JSON.stringify(after) && (s.agentSwitches ?? 0) < 2;
       if (switchAgent) setState(cfg, c.repo, c.issue, { ...s, agentSwitches: (s.agentSwitches ?? 0) + 1, lostRetries: Math.max(0, (s.lostRetries ?? 0) - 1) });
       log("openai:error", { repo: c.repo, issue: c.issue, model: c.model, auth: c.auth, kind, switchAgent });
+    }
+    // OpenAI sperrt fälschlich als Sicherheitsrisiko: kein Fehlschlag, die Station läuft einmal mit Claude
+    if (problem && kind === "safety" && !reason && !stoppedByHuman) {
+      const s = getState(cfg, c.repo, c.issue);
+      if (!(s.safetyUsed ?? []).includes(c.phase)) {
+        safetyRetry = true;
+        setState(cfg, c.repo, c.issue, { ...s, safetyRetry: c.phase, safetyUsed: [...(s.safetyUsed ?? []), c.phase], lostRetries: Math.max(0, (s.lostRetries ?? 0) - 1) });
+        log("openai:safety", { repo: c.repo, issue: c.issue, phase: c.phase, model: c.model, fallback: safetyChoice(openaiOf(cfg.openai)).model });
+      }
     }
   }
   // Claude: Kontingent leer ist kein Fehlschlag. Der Status bleibt, die Station startet nach der Pause neu, wo sie war.
@@ -919,7 +938,9 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     const v = readJobJson(join(dir, "verify.json"));
     if (v?.ok === true && Array.isArray(v.results) && v.results.length && typeof v.sha === "string") acceptedSha = v.sha;
   }
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : switchAgent ? "agent-switch" : limited ? "limit" : "failed";
+  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : safetyRetry ? "safety-retry" : switchAgent ? "agent-switch" : limited ? "limit" : "failed";
+  // Im Bericht vermerken: diese Station wurde wegen einer Sicherheitssperre wiederholt (safety-blocked) oder ist die Wiederholung (safety)
+  const fallbackMark = safetyRetry ? { fallback: "safety-blocked" } : c.fallback ? { fallback: c.fallback } : {};
 
   log("job:finished", {
     repo: c.repo, issue: c.issue, phase: c.phase, exitCode: c.exitCode, status: metricStatus, problem,
@@ -935,7 +956,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
       repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, exitCode: c.exitCode,
       status: metricStatus, problem, reported: status,
       result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
-      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail,
+      turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, errTail, model: c.model ?? null, ...fallbackMark,
     }, null, 2));
   } catch (e) { log("runs:error", { error: String(e) }); }
   // Dauerhaft festhalten, auch nach dem Aufräumen: Grundlage für factory-stats
@@ -945,11 +966,18 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
     ...(waitedMinutes(dir) > 0 ? { checkSeconds: Math.round(waitedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}),
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
-    ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}),
+    ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}), ...fallbackMark,
   }) + "\n");
 
+  if (safetyRetry) {
+    const fb = safetyChoice(openaiOf(cfg.openai)).model;
+    await comment(c.repo, c.issue, `note:${c.phase}`,
+      `### ↻ ${STATION_NAMES[c.phase]} wird mit Claude wiederholt\n\nOpenAI (\`${c.model}\`) hat den Lauf als mögliches Sicherheitsrisiko gesperrt. Das ist bei dieser Aufgabe sehr wahrscheinlich ein Fehlalarm.\n` +
+      `Die Factory startet die Station deshalb einmal mit \`${fb}\` neu. Danach gilt wieder das eingestellte Modell.\n\n> ${redact(String(result.result ?? "").slice(0, 300)).replace(/\n/g, " ")}`).catch((e) => log("comment:error", { error: String(e).slice(0, 200) }));
+  }
+
   // Plus oder die Modellversion lehnte ab: kein Fehlschlag. Der Status bleibt, der nächste Durchlauf startet die Station neu.
-  if (switchAgent || limited) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
+  if (switchAgent || limited || safetyRetry) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
 
   if (ended) {
     const next: IssueState = { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) };
@@ -1459,7 +1487,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       if (!b.ok) { if (!night.blocked) log("auto:budget", { reason: b.reason }); night.blocked = b.reason!; continue; }
     }
     // OpenAI-Läufe begrenzen (schont das Plus-Kontingent): Das Issue wartet, bis ein OpenAI-Platz frei ist
-    const choice = pickAgent(cfg, phase);
+    // Nach einer Sicherheitssperre von OpenAI läuft genau diese Station einmal mit Claude
+    const safety = getState(cfg, repo, issue.number).safetyRetry === phase;
+    const choice = safety ? safetyChoice(openaiOf(cfg.openai)) : pickAgent(cfg, phase);
     const codexMax = openaiOf(cfg.openai).maxParallel;
     if (choice.agent === "codex" && codexMax && slots.codex >= codexMax) continue;
     // Claude-Kontingent leer: warten. Aufgaben, deren Phase ein anderes Modell nutzt, laufen weiter.
@@ -1486,6 +1516,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       if (mode === "conflict") setState(cfg, repo, issue.number, { ...s, merging: "agent" });
       await launch(cfg, repo, issue, phase, mode, prUrl, mode === "conflict" && s.mergeNote ? `Ergebnis des Versuchs ohne Agent: ${s.mergeNote}` : undefined, opts);
     }
+    if (safety) { const s = getState(cfg, repo, issue.number); delete s.safetyRetry; setState(cfg, repo, issue.number, s); }
     slots.free--;
     if (choice.agent === "codex") slots.codex++;
     if (autoRun) night.running++;

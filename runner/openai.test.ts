@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  BUILTIN_LATEST, afterError, chooseAgent, claudeFallback, configWarnings, jobCodexHome, keySpendThisMonth, latestOf, loginStale, openaiOf,
+  BUILTIN_LATEST, afterError, SAFETY_FALLBACK, safetyChoice, chooseAgent, claudeFallback, configWarnings, jobCodexHome, keySpendThisMonth, latestOf, loginStale, openaiOf,
   parseModel, plusBlocked, priceFor, rejectedNow, takeBackLogin, type ChoiceInput,
 } from "./openai.ts";
 import { converter, costOf, errorKind, parsePrice } from "../image/codex-stream.mjs";
@@ -97,7 +97,7 @@ test("afterError: Kontingent pausiert nur Plus, abgelehnte Modelle werden gemerk
   const s = afterError({}, "usage_limit", "gpt-6.2-sol", "plus", now);
   assert.equal(s.plusBlockedUntil, "2026-12-28T11:00:00.000Z");
   assert.ok(plusBlocked(s, now.getTime()));
-  assert.deepEqual(afterError({}, "usage_limit", "gpt-6.2-sol", "key", now), { rejected: {} });
+  assert.deepEqual(afterError({}, "usage_limit", "gpt-6.2-sol", "key", now), {});
   assert.equal(afterError({}, "auth", "gpt-6.2-sol", "plus", now).plusBlockedReason, "Anmeldung ungültig");
   const r = afterError({}, "model_not_found", "gpt-6.1-terra", "plus", now);
   assert.deepEqual(rejectedNow(r, now.getTime()), ["gpt-6.1-terra"]);
@@ -203,4 +203,27 @@ test("Konsole: openai:<familie> lässt sich wählen, Tippfehler nicht", () => {
   assert.equal(ok.config.models.check, "openai:sol");
   assert.equal(applyConfigUpdate({ model: "opus" }, { models: { check: "openai:sonne" } }).errors.length, 1);
   assert.equal(applyConfigUpdate({ model: "opus" }, { model: "openai:astra" }).config.model, "openai:astra");
+});
+
+test("Sicherheitssperre: wird erkannt, ändert den OpenAI-Zustand nicht, Ersatzmodell ist einstellbar", () => {
+  const msg = "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request";
+  assert.equal(errorKind(msg), "safety");
+  assert.equal(errorKind("rate limit reached for gpt-6.2-sol"), "usage_limit");
+  const s = { plusBlockedUntil: "2026-01-01T00:00:00.000Z" };
+  assert.equal(afterError(s, "safety", "gpt-6.2-sol", "plus"), s);
+  assert.deepEqual(safetyChoice(openaiOf({})), { agent: "claude", model: SAFETY_FALLBACK, auth: "claude", fallback: "safety", note: safetyChoice(openaiOf({})).note });
+  assert.equal(SAFETY_FALLBACK, "claude-opus-5-6");
+  assert.equal(safetyChoice(openaiOf({ safetyFallback: "sonnet" })).model, "sonnet");
+  // Ein OpenAI-Modell als Ersatz ergibt keinen Sinn: Standard gilt, mit Warnung
+  assert.equal(safetyChoice(openaiOf({ safetyFallback: "openai:terra" })).model, SAFETY_FALLBACK);
+  assert.ok(configWarnings({}, { safetyFallback: "openai:terra" }).some((w) => w.startsWith("openai.safetyFallback")));
+  assert.deepEqual(configWarnings({}, { safetyFallback: "claude-opus-5-6" }), []);
+});
+
+test("Konverter: Sicherheitssperre landet als error_kind im Ergebnis", () => {
+  const c = converter({ model: "gpt-6.2-sol", now: () => 1000, started: 0 });
+  c.line(JSON.stringify({ type: "error", message: "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request" }));
+  const r = JSON.parse(c.end(1, "").split("\n").filter(Boolean).pop()!);
+  assert.equal(r.is_error, true);
+  assert.equal(r.error_kind, "safety");
 });
