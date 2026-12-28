@@ -107,7 +107,8 @@ test("Runner: mergt nur, wenn beide Schalter auf Auto stehen, und meldet einen H
     late = [];
 
     pr = { ...PR, mergeable: "CONFLICTING" };
-    assert.deepEqual(await go(), [0, 1]);
+    state({ acceptedSha: "abc1234", merges: 3 });
+    assert.deepEqual(await go(), [0, 1], "dreimal selbst versucht, jetzt der Mensch");
     assert.match(notes[0], /wartet auf dich[\s\S]*Konflikte/);
     assert.match(consoleState.issues.get("o/r")![0].mergeNote!, /Konflikte/);
     assert.deepEqual(await go(), [0, 0], "derselbe Grund wird nicht wiederholt");

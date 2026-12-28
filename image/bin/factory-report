@@ -12,6 +12,8 @@
 #                   factory-report design_review "<Zusammenfassung>"   (gepusht, Mensch gibt mit Label design-ok frei)
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
 #                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
+#                     Fehlt factory-verify auf diesem Commit, merkt es den Bau nur vor (built.json): Der Agent beendet sich,
+#                     die Factory lässt die Checks ohne ihn laufen und meldet dann selbst (entrypoint.sh).
 #                   factory-report question  "..." --question "..."
 # Phase "Abnahme":  factory-report accepted  "<Zusammenfassung>" --pr <url> --body-file <abnahmebericht>
 #                   factory-report rework    "<Zusammenfassung der Befunde>" --body-file <befunde>
@@ -59,6 +61,23 @@ case "$STAGE" in built|accepted|review|unresolved|spec_review) [ -n "$PR_URL" ] 
 
 : "${REPO:?}" "${ISSUE:?}"
 PHASE="${PHASE:-build}"
+WORKDIR="${FACTORY_WORK:-/work}"
+rm -f "$WORKDIR/built.json"
+
+# Bau fertig, Volllauf fehlt noch: nur vormerken, damit kein Agent auf die Checks wartet
+if [ "$STAGE" = "built" ] && [ "$PHASE" = "build" ]; then
+  HEAD_SHA=$(git -C "$WORKDIR/repo" rev-parse HEAD)
+  if ! jq -e --arg sha "$HEAD_SHA" '.ok == true and .sha == $sha' "$WORKDIR/verify.json" >/dev/null 2>&1; then
+    [ -z "$(git -C "$WORKDIR/repo" status --porcelain)" ] || { echo "Es gibt uncommittete Änderungen. Erst committen und pushen, dann built melden." >&2; exit 2; }
+    REMOTE_SHA=$(git -C "$WORKDIR/repo" ls-remote origin "refs/heads/factory/$ISSUE" | cut -f1)
+    [ "$REMOTE_SHA" = "$HEAD_SHA" ] || { echo "Der letzte Commit ist nicht gepusht. Erst pushen, dann built melden." >&2; exit 2; }
+    jq -n --arg summary "$SUMMARY" --arg pr "$PR_URL" '{summary:$summary, pr:$pr}' > "$WORKDIR/built.json"
+    jq -n --arg summary "$SUMMARY" --arg pr "$PR_URL" \
+      '{status:"working", step:"verifying", phase:"build", summary:$summary, question:"", pr:$pr, unresolved:false, at:(now|todate)}' > "$WORKDIR/status.json"
+    echo "Vorgemerkt. Beende jetzt deine Arbeit und warte auf nichts: Die Factory führt factory-verify aus. Bleibt etwas rot, bekommst du es zurück."
+    exit 0
+  fi
+fi
 
 # Status-Label tauschen
 CURRENT=$(gh issue view "$ISSUE" -R "$REPO" --json labels --jq '.labels[].name' | grep '^factory:' || true)
@@ -87,12 +106,13 @@ case "$STAGE" in
     { echo "$MARK"; echo "### 📐 Design steht"; echo; echo "$SUMMARY"; echo;
       echo "_design.md und tasks.md liegen auf \`factory/$ISSUE\`. Die Umsetzung startet, sobald ein Platz frei ist._"; } | comment ;;
   design_review)
-    D=$(git -C /work/repo diff --name-only "origin/${FACTORY_DEFAULT_BRANCH:-main}"...HEAD 2>/dev/null | grep -m1 '/design.md$' || true)
+    D=$(git -C "$WORKDIR/repo" diff --name-only "origin/${FACTORY_DEFAULT_BRANCH:-main}"...HEAD 2>/dev/null | grep -m1 '/design.md$' || true)
     { echo "$MARK"; echo "### 📐 Design zur Freigabe"; echo; echo "$SUMMARY"; echo;
       if [ -n "$D" ]; then echo "- Design: https://github.com/$REPO/blob/factory/$ISSUE/$D"; echo "- Aufgaben: https://github.com/$REPO/blob/factory/$ISSUE/${D%design.md}tasks.md"; echo; fi
       echo "_Passt es: Label \`design-ok\` setzen. Sonst Anmerkungen hier ins Issue schreiben, dann überarbeitet die Factory den Entwurf._"; } | comment ;;
   built)
-    { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
+    { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY";
+      [ -f "$WORKDIR/verify.md" ] && { echo; cat "$WORKDIR/verify.md"; }; true; } | comment ;;
   accepted|review)
     REPORT=""; [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### 👀 Abnahme bestanden, bereit zum Review: $PR_URL"; echo; echo "$SUMMARY";
@@ -116,5 +136,5 @@ case "$STAGE" in
 esac
 
 jq -n --arg status "$STATUS" --arg step "$STEP" --arg phase "$PHASE" --arg summary "$SUMMARY" --arg question "$QUESTION" --arg pr "$PR_URL" --argjson unresolved "$UNRESOLVED" \
-  '{status:$status, step:$step, phase:$phase, summary:$summary, question:$question, pr:$pr, unresolved:$unresolved, at:(now|todate)}' > /work/status.json
+  '{status:$status, step:$step, phase:$phase, summary:$summary, question:$question, pr:$pr, unresolved:$unresolved, at:(now|todate)}' > "$WORKDIR/status.json"
 echo "Gemeldet: $STAGE"

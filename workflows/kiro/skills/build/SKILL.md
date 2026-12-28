@@ -21,7 +21,7 @@ Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 ## Ablauf je Aufgabe
 1. Nächste offene Aufgabe in `tasks.md` nehmen (Reihenfolge einhalten, Aufgaben mit „(Mensch)" überspringen)
 2. Umsetzen, Tests für die genannten Kriterien dazu schreiben; Test nennt die Kriteriennummer im Namen oder Kommentar (`Anforderung 2.3`)
-3. Checks aus `.factory/setup.json` laufen lassen, bis grün
+3. Schnelle Checks aus `.factory/setup.json` (Lint, Typen) und nur die Tests laufen lassen, die diese Aufgabe betrifft, bis grün. Den Volllauf macht die Factory am Ende (`factory-report built`)
 4. In `tasks.md` abhaken (`- [x]`), committen: `feat(<feature>): <Aufgabe> (#<issue-nr>)`
 5. Bei Bedarf `factory-report implementing "<Aufgabe n von m>"` als Zwischenstand
 

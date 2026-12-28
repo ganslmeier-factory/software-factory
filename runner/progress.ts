@@ -95,8 +95,8 @@ export function estimateProgress(opts: {
 
   const counted = (opts.tasks ?? []).filter((t) => !t.human);
   const done = counted.filter((t) => t.done).length;
-  // Nach einer Rückgabe aus der Abnahme ist tasks.md schon fertig abgehakt: dann zählt die Zeit
-  const useTasks = opts.phase === "build" && counted.length > 0 && done < counted.length && opts.mode !== "rework" && opts.mode !== "change-request";
+  // Nach einer Rückgabe aus der Abnahme oder bei einem Konflikt ist tasks.md schon fertig abgehakt: dann zählt die Zeit
+  const useTasks = opts.phase === "build" && counted.length > 0 && done < counted.length && !["rework", "change-request", "merge", "conflict"].includes(opts.mode ?? "");
 
   let fill: number;
   let phaseRemaining: number | null;

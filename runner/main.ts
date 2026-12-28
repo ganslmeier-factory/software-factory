@@ -13,7 +13,7 @@ import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan
 import {
   AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, listed, mergeAllowed, usageSince, type Automation, type AutoRole,
 } from "./automation.ts";
-import { autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
+import { CONFLICT_REASON, autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
 import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
@@ -75,7 +75,8 @@ export type Container = { name: string; repo: string; issue: number; phase: Phas
   /** codex = OpenAI-Modell über Codex CLI, sonst Claude Code. auth: plus, key oder claude */
   agent?: string; auth?: string };
 export type Phase = "spec" | "check" | "design" | "build" | "accept";
-type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
+/** merge = Standard-Branch ohne Agent hereinholen und prüfen, conflict = ein Agent löst nur den Konflikt (siehe finishMerge) */
+type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "merge" | "conflict";
 
 export const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
@@ -285,7 +286,12 @@ export function redact(text: string, secrets = repoSecrets()): string {
  */
 type IssueState = { lostRetries?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
   /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
-  agentSwitches?: number };
+  agentSwitches?: number;
+  /** Konflikt eines abgenommenen Pull Requests: auto = Lauf ohne Agent, agent-next = Agent soll ran, agent = Agent läuft.
+   *  mergeFrom = der abgenommene Stand, mergeNote = was der Lauf ohne Agent gemeldet hat, merges = Versuche an dieser Aufgabe */
+  merging?: "auto" | "agent-next" | "agent"; mergeFrom?: string; mergeNote?: string; merges?: number };
+/** So oft holt die Factory bei einer Aufgabe den Standard-Branch von selbst herein. Danach entscheidet der Mensch. */
+export const MAX_MERGES = 3;
 const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
@@ -495,6 +501,8 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
     "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
+    merge: "Standard-Branch hereinholen, ohne Agent",
+    conflict: `Konflikt mit dem Standard-Branch am offenen PR ${prUrl ?? ""}. Der Pull Request ist schon abgenommen. Hole den Standard-Branch herein (\`git merge\`), löse nur die Konflikte und was dadurch rot wird, sonst änderst du nichts. Danach pushen und \`built\` mit derselben PR-URL melden, keinen neuen PR öffnen.`,
     rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
@@ -611,7 +619,7 @@ const stationFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, rep
  * oder einem Fehler, behält den Ordner samt nicht gepushter Änderungen. Die Abnahme beginnt immer leer.
  */
 export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, mode: string, uid = CONTAINER_UID): string {
-  const dir = jobDir(cfg, repo, n), file = stationFile(cfg, repo, n);
+  const dir = jobDir(cfg, repo, n), file = stationFile(cfg, repo, n), station = mode === "merge" ? "merge" : phase;
   let last = "";
   try { last = readFileSync(file, "utf8"); } catch {}
   const resume = last === phase && (mode === "retry" || mode === "answer") && phase !== "accept";
@@ -619,7 +627,7 @@ export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, m
   mkdirSync(dir, { recursive: true });
   chownSync(dir, uid, uid);
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, phase);
+  writeFileSync(file, station);
   return dir;
 }
 
@@ -640,7 +648,8 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   opts: { auto?: boolean; noQuestions?: boolean; choice?: AgentChoice } = {}) {
   const name = containerName(repo, issue.number);
   const dir = stationDir(cfg, repo, issue.number, phase, mode);
-  for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
+  // verify.json bleibt, wo die Station weitermacht: Auf demselben Commit laufen grüne Checks nicht noch einmal
+  for (const f of ["status.json", "built.json", "waiting.json"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
 
   if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
@@ -659,7 +668,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const access = await githubAccess(cfg, name, repo, phase);
   const choice = opts.choice ?? pickAgent(cfg, phase);
   if (choice.note) log("openai:note", { repo, issue: issue.number, phase, wanted: modelFor(cfg, phase), agent: choice.agent, auth: choice.auth, note: choice.note });
-  const agent = agentArgs(cfg, name, choice);
+  const agent = mode === "merge" ? { args: [], env: {} } : agentArgs(cfg, name, choice); // ohne Agent braucht der Container keine Anmeldung
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
     "run", "-d", "--name", name,
@@ -667,7 +676,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "--label", `sf.auto=${opts.auto ? 1 : 0}`, "--label", `sf.agent=${choice.agent}`, "--label", `sf.auth=${choice.auth}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=${branchFor(issue.number, phase)}`,
-    "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     ...access.args, ...agent.args, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
     "-v", `${dir}:/work`, ...scenarioMount,
@@ -770,7 +779,83 @@ export async function uploadShots(repo: string, issue: number, dir: string) {
   }
 }
 
+/**
+ * Wie viele Minuten eines Laufs auf die Pflicht-Checks entfielen, während kein Agent lief (waiting.json aus entrypoint.sh).
+ * Das Zeitlimit gilt nur für den Rest. Die Datei liegt beim Job, deshalb begrenzt HARD_LIMIT zusätzlich die Gesamtdauer.
+ */
+export function waitedMinutes(dir: string, now = Date.now()): number {
+  const w = readJobJson(join(dir, "waiting.json"), 10_000);
+  const seconds = Number(w?.seconds) || 0, since = Number(w?.since) || 0;
+  return Math.max(0, seconds + (since > 0 ? Math.max(0, now / 1000 - since) : 0)) / 60;
+}
+/** Gesamtdauer höchstens so viele Zeitlimits, Checks mitgezählt */
+export const HARD_LIMIT = 3;
+
+/** Grund, einen laufenden Container zu beenden, oder null */
+export function overTime(minutes: number, waited: number, limit: number): string | null {
+  if (minutes > limit * HARD_LIMIT) return `Gesamtdauer von ${limit * HARD_LIMIT} Minuten überschritten, die Pflicht-Checks mitgerechnet.`;
+  return minutes - waited > limit ? `Zeitlimit von ${limit} Minuten überschritten.` : null;
+}
+
+/** Gilt die Abnahme für den zusammengeführten Stand weiter? Nur für genau einen Merge des Standard-Branches auf den abgenommenen Commit. */
+async function checkMerge(cfg: Config, c: Container, dir: string, s: IssueState): Promise<{ head: string; pr: number } | { problem: string }> {
+  const pr = await findPr(c.repo, c.issue, "open");
+  if (!pr || !s.acceptedSha) return { problem: "Es gibt keinen offenen, abgenommenen Pull Request." };
+  const problem = await checkBuild(c.repo, c.issue, dir, pr.url, cfg.designPhase !== false ? s.designSha : undefined);
+  if (problem) return { problem };
+  const head = String(readJobJson(join(dir, "verify.json"))?.sha);
+  const parents = (await gh(["api", `repos/${c.repo}/commits/${head}`, "--jq", ".parents[].sha"])).split("\n").filter(Boolean);
+  if (parents.length !== 2 || parents[0] !== s.acceptedSha) return { problem: `\`${head.slice(0, 7)}\` ist kein einfacher Merge auf den abgenommenen Stand \`${s.acceptedSha.slice(0, 7)}\`.` };
+  const main = JSON.parse(await gh(["api", `repos/${c.repo}`])).default_branch;
+  const where = (await gh(["api", `repos/${c.repo}/compare/${encodeURIComponent(main)}...${parents[1]}`, "--jq", ".status"])).trim();
+  if (where !== "behind" && where !== "identical") return { problem: `Der hereingeholte Stand \`${parents[1].slice(0, 7)}\` liegt nicht auf \`${main}\`.` };
+  return { head, pr: pr.number };
+}
+
+/**
+ * Lauf ohne Agent nach einem Konflikt. Gelöst und grün: Die Abnahme gilt für den neuen Stand weiter, zurück ins Review.
+ * Braucht es Urteil (Konflikt im Code, rote Checks): Ein Agent bekommt nur diese Aufgabe. Alles andere geht an den Menschen,
+ * dann steht der Pull Request wieder im Review und Automerge meldet den Konflikt wie jeden anderen Halt.
+ */
+async function finishMerge(cfg: Config, c: Container, reason: string | undefined, stoppedByHuman: boolean) {
+  const dir = jobDir(cfg, c.repo, c.issue), s = getState(cfg, c.repo, c.issue);
+  const status: { status?: string; summary?: string } = readJobJson(join(dir, "status.json")) ?? {};
+  const { merging: _m, mergeNote: _n, ...rest } = s;
+  let outcome: "merged" | "conflict" | "failed" = "failed", problem: string | null = reason ?? null, next: IssueState = rest;
+  let done: { head: string; pr: number } | null = null;
+  if (!problem && c.exitCode !== 0) problem = `Das Zusammenführen brach ab (Exit-Code ${c.exitCode}).`;
+  if (!problem && status.status === "conflict") {
+    outcome = "conflict";
+    next = { ...rest, merging: "agent-next", mergeFrom: s.acceptedSha, mergeNote: redact(String(status.summary ?? "")).slice(0, 1000) };
+  } else if (!problem && status.status === "merged") {
+    const r = await checkMerge(cfg, c, dir, s);
+    if ("problem" in r) problem = r.problem;
+    else { outcome = "merged"; done = r; next = { ...rest, acceptedSha: r.head }; }
+  } else problem ??= "Das Zusammenführen hat kein Ergebnis gemeldet.";
+  // Vom Menschen angehalten: kein Versuch verbraucht. Sonst nicht noch einmal von selbst versuchen.
+  if (outcome === "failed") next = { ...rest, merges: stoppedByHuman ? Math.max(0, (s.merges ?? 1) - 1) : MAX_MERGES };
+
+  log("job:finished", { repo: c.repo, issue: c.issue, phase: "merge", exitCode: c.exitCode, status: outcome, problem, summary: status.summary });
+  const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
+  appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({ t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: "merge", mode: c.mode,
+    status: outcome, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null, costUsd: 0, auto: false }) + "\n");
+  if (outcome !== "conflict") {
+    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+    await setStage(c.repo, issue, "review");
+    await syncBoard(cfg, issue.url, "review");
+  }
+  setState(cfg, c.repo, c.issue, next);
+  // Am Pull Request, nicht im Issue: Dort würde der Kommentar eine gerade geschriebene Antwort des Menschen verdecken
+  if (done) {
+    await gh(["pr", "comment", String(done.pr), "-R", c.repo, "--body-file", "-"], `${MARK}merge -->\n### 🔀 Konflikt gelöst\n\nDer Standard-Branch ist hereingeholt, ohne Änderung am Code dieses Pull Requests. ` +
+      `Die Pflicht-Checks sind grün auf \`${done.head.slice(0, 7)}\`. Abgenommen wurde \`${s.acceptedSha!.slice(0, 7)}\`, eine zweite Abnahme gab es nicht.`)
+      .catch((e) => log("merge:comment-error", { repo: c.repo, issue: c.issue, error: String(e).slice(0, 200) }));
+  }
+  await docker(["rm", "-f", c.name]).catch(() => {});
+}
+
 async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
+  if (c.mode === "merge") return finishMerge(cfg, c, reason, stoppedByHuman);
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
   let result: any = {};
@@ -858,6 +943,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
+    ...(waitedMinutes(dir) > 0 ? { checkSeconds: Math.round(waitedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}),
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
     ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}),
   }) + "\n");
@@ -866,7 +952,16 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   if (switchAgent || limited) { await docker(["rm", "-f", c.name]).catch(() => {}); return; }
 
   if (ended) {
-    setState(cfg, c.repo, c.issue, { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) });
+    const next: IssueState = { ...(designSha ? { designSha } : {}), ...(acceptedSha ? { acceptedSha } : {}) };
+    const { merging, mergeFrom, mergeNote, merges } = prev;
+    if (status.status === "failed" || (merging && status.status === "question")) {
+      // Selbst gemeldeter Fehlschlag: Der Zähler bleibt, sonst startet die Automatik endlos neu
+      if (status.status === "failed" && prev.autoRetries) next.autoRetries = prev.autoRetries;
+      if (merging) Object.assign(next, { merging, mergeFrom, mergeNote, merges });
+    } else if (c.phase === "build" && merging) Object.assign(next, { mergeFrom, merges });   // Konflikt gelöst, kurze Abnahme folgt
+    else if (c.phase === "accept" && mergeFrom && status.status === "question") Object.assign(next, { mergeFrom, merges });
+    else if (c.phase === "accept" && mergeFrom && acceptedSha) next.merges = merges;
+    setState(cfg, c.repo, c.issue, next);
   } else {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
@@ -1099,7 +1194,7 @@ export const labelState = (issue: { labels: { name: string }[] }) => {
  * Automerge für einen Pull Request im Review. Liefert den Hinweis für die Konsole, wenn er wartet, und ob gemergt wurde.
  * Hinweise stehen am Pull Request, nicht im Issue: Dort würde ein Factory-Kommentar eine gerade geschriebene Antwort verdecken.
  */
-async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ merged: boolean; note?: string }> {
+async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ merged: boolean; note?: string; resolve?: string }> {
   const pr = await findPr(repo, issue.number, "open");
   if (!pr) return { merged: false };
   const s = getState(cfg, repo, issue.number);
@@ -1118,6 +1213,10 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
     log("merge:auto", { repo, issue: issue.number, pr: pr.number, sha: r.sha });
     await say(`### 🤖 Automatisch gemergt\n\nAbnahme bestanden, Pflicht-Checks grün auf \`${r.sha.slice(0, 7)}\`. Automerge war im Betrieb und für diesen Job eingeschaltet.`);
     return { merged: true };
+  }
+  // Nur der Konflikt steht im Weg: Die Factory holt den Standard-Branch selbst herein, der Mensch muss nichts tun
+  if (r.reason === CONFLICT_REASON && (s.merges ?? 0) < MAX_MERGES) {
+    return { merged: false, note: "Konflikt mit dem Standard-Branch, die Factory löst ihn", resolve: r.url };
   }
   const hold = `${r.sha}:${r.reason}`;
   if (s.mergeHold !== hold) {
@@ -1281,10 +1380,19 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     }
     else if (current === "designed") phase = "build";
     else if (current === "working") {
+      const s = getState(cfg, repo, issue.number);
+      if (s.merging === "auto") {
+        // Lauf ohne Agent verloren: zurück ins Review, der nächste Durchlauf entscheidet neu (der Versuch zählt)
+        const { merging: _, ...rest } = s;
+        await setStage(repo, issue, "review");
+        await syncBoard(cfg, issue.url, "review");
+        setState(cfg, repo, issue.number, rest);
+        continue;
+      }
       phase = "build";
-      mode = marker?.status === "rework" ? "rework" : "retry";                                  // Rückgabe aus der Abnahme oder Job verloren
-      lost = mode === "retry";
-      if (mode === "rework") prUrl = (await findPr(repo, issue.number, "open"))?.url;
+      mode = s.merging ? "conflict" : marker?.status === "rework" ? "rework" : "retry";         // Konflikt, Rückgabe aus der Abnahme oder Job verloren
+      lost = mode === "retry" || s.merging === "agent";
+      if (mode !== "retry") prUrl = (await findPr(repo, issue.number, "open"))?.url;
     }
     else if (current === "accepting") { phase = "accept"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
     else if (answered && current === "question") { phase = (marker?.phase as Phase) ?? "check"; mode = "answer"; }
@@ -1305,12 +1413,23 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
         const m = await autoMerge(cfg, repo, issue);
         mergedOne = m.merged;
         if (m.note) mergeNotes.set(issue.number, m.note);
+        if (m.resolve) { phase = "build"; mode = "merge"; prUrl = m.resolve; }
       } catch (e) { log("merge:error", { repo, issue: issue.number, error: String(e).slice(0, 300) }); }
     }
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
     if (slots.free <= 0) continue;
     if (night.a.paused) continue;
+    // Ohne Agent: braucht einen Platz, aber weder Kontingent noch Budget
+    if (mode === "merge") {
+      const s = getState(cfg, repo, issue.number);
+      setState(cfg, repo, issue.number, { ...s, merging: "auto", merges: (s.merges ?? 0) + 1 });
+      await launch(cfg, repo, issue, "build", "merge", prUrl, undefined, { choice: { agent: "claude", model: "ohne", auth: "claude" } });
+      slots.free--;
+      continue;
+    }
+    // Ein Fehlschlag beim Lösen eines Konflikts geht dort weiter, nicht als neuer Bau
+    if (phase === "build" && mode === "retry" && getState(cfg, repo, issue.number).merging) { mode = "conflict"; prUrl = (await findPr(repo, issue.number, "open"))?.url; }
     // Teil-Issues eines Schritts nacheinander: erst weiter, wenn das vorige gemergt ist
     if (current === "new" && waitsFor(plan.plan, issue.number, consoleState.openIssues.get(repo), cfg.label)) continue;
     // Vorgänger aus PLAN.md ("braucht: …") noch nicht gemergt: warten statt prüfen, sonst lehnt die Prüfung ab
@@ -1358,10 +1477,14 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
       const reworks = reworksSinceApproval(issue);
       const last = reworks >= cfg.maxReworks;
+      const from = getState(cfg, repo, issue.number).mergeFrom;
       await launch(cfg, repo, issue, "accept", mode, prUrl,
-        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}`, opts);
+        `Abnahme-Runde: ${reworks + 1}${last ? " (letzte Runde: keine Rückgabe mehr. Bestanden → accepted, sonst unresolved)" : ""}` +
+        (from ? `\n- Kurze Abnahme: Der Pull Request war auf \`${from}\` schon abgenommen, danach kam nur der Standard-Branch herein. Prüfe die Checks, die Lösung der Konflikte (\`git show --cc HEAD\`, bei weiteren Commits \`git diff ${from.slice(0, 12)}...HEAD\`) und nur die Szenarien, die davon berührt sind.` : ""), opts);
     } else {
-      await launch(cfg, repo, issue, phase, mode, prUrl, undefined, opts);
+      const s = getState(cfg, repo, issue.number);
+      if (mode === "conflict") setState(cfg, repo, issue.number, { ...s, merging: "agent" });
+      await launch(cfg, repo, issue, phase, mode, prUrl, mode === "conflict" && s.mergeNote ? `Ergebnis des Versuchs ohne Agent: ${s.mergeNote}` : undefined, opts);
     }
     slots.free--;
     if (choice.agent === "codex") slots.codex++;
@@ -1540,11 +1663,12 @@ async function tick(cfg: Config) {
     try {
       if (!c.running) { await finish(cfg, c); continue; }
       const minutes = (Date.now() - Date.parse(c.startedAt)) / 60000;
-      if (minutes > cfg.jobTimeoutMinutes) {
-        log("job:timeout", { repo: c.repo, issue: c.issue, minutes: Math.round(minutes) });
+      const waited = c.mode === "merge" ? minutes : waitedMinutes(jobDir(cfg, c.repo, c.issue));
+      const over = overTime(minutes, waited, cfg.jobTimeoutMinutes);
+      if (over) {
+        log("job:timeout", { repo: c.repo, issue: c.issue, minutes: Math.round(minutes), checks: Math.round(waited) });
         await docker(["kill", c.name]).catch(() => {});
-        await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() },
-          `Zeitlimit von ${cfg.jobTimeoutMinutes} Minuten überschritten.`);
+        await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, over);
       }
     } catch (e) {
       log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) });
