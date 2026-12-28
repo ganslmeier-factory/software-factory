@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { appendFileSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LOGO_SVG } from "./icon.ts";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
 import { MODEL_ALIASES, MODEL_CHOICES, ROLES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
@@ -112,7 +113,9 @@ test("Konsole: HTTP mit Anmeldung, Schutz vor fremden Formularen, Speichern", as
   assert.deepEqual([...new Uint8Array(await fav.arrayBuffer()).slice(1, 4)], [0x50, 0x4e, 0x47]);
   const page = await h(new Request("http://x/", { headers: auth }));
   assert.equal(page.status, 200);
-  assert.ok((await page.text()).includes("Konsole"));
+  const html = await page.text();
+  assert.ok(html.includes("Konsole"));
+  assert.ok(html.includes(LOGO_SVG));
   const cfg = await (await h(new Request("http://x/api/config", { headers: auth }))).json();
   assert.equal(cfg.config.console.password, "***");
   const body = JSON.stringify({ models: { build: "sonnet" } });

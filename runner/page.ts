@@ -1,6 +1,7 @@
 // Software Factory – Seite der Konsole (ORRYX Design System: Tiefblau, Cyber-Gelb als einziger Akzent, 8-px-Raster)
 // Eine HTML-Seite ohne Abhängigkeiten. Daten kommen aus /api/state und /api/config, siehe console.ts.
 import { MAX_RUNS_PER_DAY } from "./automation.ts";
+import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
 import { HEAD_NAME, TEAM } from "./team.ts";
 import { BLOCK } from "./tree.ts";
@@ -18,7 +19,7 @@ export const PAGE = /* html */ `<!doctype html>
 @media (prefers-color-scheme:dark){:root{--bg:#0A1949;--bg-elevated:#0E1F5A;--bg-sunken:#07103A;--surface:#0E1F5A;--surface-2:#14266B;--fg1:#FFFFFF;--fg2:#E0E6F4;--fg3:#9BB3E5;--fg4:#6577A7;--border-1:rgba(155,179,229,.18);--border-2:rgba(155,179,229,.32);--border-strong:#9BB3E5;--accent:#FFC700;--accent-fg:#0A1949;--accent-hover:#FFD636;--signal:#FF6B6B;--success:#89A487;--run-bg:#A9C0F2;--run-fg:#0A1949;--ready-bg:#1B3178;--line:#7389C2;--flag-edge:#FFC700}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg2);font:15px/1.5 var(--font-sans)}
 header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;padding:32px 48px 16px;border-bottom:1px solid var(--border-1)}
-.brand{display:flex;align-items:center;gap:16px}.brand img{display:block;width:56px;height:56px}
+.brand{display:flex;align-items:center;gap:16px}.brand svg{display:block;flex:none;color:var(--fg1)}
 .eyebrow{font-size:11px;font-weight:700;letter-spacing:.18em;text-transform:uppercase;color:var(--fg3);margin:0 0 8px}
 h1{font-size:32px;line-height:1.2;font-weight:700;letter-spacing:-.02em;color:var(--fg1);margin:0}
 h2{font-size:20px;line-height:1.2;font-weight:600;color:var(--fg1);margin:0 0 16px}
@@ -103,7 +104,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}header{flex-wrap:wrap}.stamp{text-align:left}nav{overflow-x:auto}}
 </style></head>
 <body>
-<header><div class="brand"><img src="/logo.png" alt="" width="48" height="48"><h1>Konsole</h1></div><div class="stamp" id="stamp">Lade …</div></header>
+<header><div class="brand">${LOGO_SVG}<h1>Konsole</h1></div><div class="stamp" id="stamp">Lade …</div></header>
 <nav role="tablist">
 <button role="tab" aria-selected="true" data-tab="plan">Plan</button>
 <button role="tab" aria-selected="false" data-tab="betrieb">Betrieb</button>
