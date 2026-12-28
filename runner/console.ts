@@ -1,5 +1,5 @@
 // Software Factory – Konsole
-// Kleine Weboberfläche im Heimnetz: Übersicht, Rollen und Modelle, Betrieb, Zugänge.
+// Kleine Weboberfläche im Heimnetz: Übersicht, Team und Modelle, Betrieb, Zugänge.
 // Schreibt nur /etc/software-factory/config.json (mit Sicherung). Der Runner liest die Datei
 // bei jedem Durchlauf neu, ein Neustart ist nicht nötig.
 // Login per HTTP Basic Auth: Nutzer "factory", Passwort aus config.console.password.
@@ -23,16 +23,17 @@ import { flagsOf, setFlag, validDay } from "./schedule.ts";
 import { stepBuilt, stepKey } from "./picks.ts";
 import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
+import { TEAM } from "./team.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
-export const ROLES: { key: Phase | "improve"; name: string; what: string }[] = [
-  { key: "spec", name: "Spec", what: "Schreibt requirements.md für ausgewählte Plan-Schritte ohne Issue" },
-  { key: "check", name: "Prüfung", what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
-  { key: "design", name: "Design", what: "Schreibt design.md und tasks.md" },
-  { key: "build", name: "Umsetzung", what: "Arbeitet tasks.md ab, schreibt Code und Tests" },
-  { key: "accept", name: "Abnahme", what: "Prüft unabhängig jedes Kriterium" },
-  { key: "improve", name: "Verbesserung", what: "Schlägt Verbesserungen an der Factory vor" },
+export const ROLES: { key: Phase | "improve"; name: string; person: string; what: string }[] = [
+  { key: "spec", name: "Spec", person: TEAM.spec, what: "Schreibt requirements.md für ausgewählte Plan-Schritte ohne Issue" },
+  { key: "check", name: "Prüfung", person: TEAM.check, what: "Liest requirements.md, stellt Rückfragen, schreibt Testszenarien" },
+  { key: "design", name: "Design", person: TEAM.design, what: "Schreibt design.md und tasks.md" },
+  { key: "build", name: "Umsetzung", person: TEAM.build, what: "Arbeitet tasks.md ab, schreibt Code und Tests" },
+  { key: "accept", name: "Abnahme", person: TEAM.accept, what: "Prüft unabhängig jedes Kriterium" },
+  { key: "improve", name: "Verbesserung", person: TEAM.improve, what: "Schlägt Verbesserungen an der Factory vor" },
 ];
 export const MODEL_CHOICES: { value: string; label: string }[] = [
   { value: "claude-opus-5-6", label: "Opus 5.6" },

@@ -100,6 +100,6 @@ In diesen Runden schreibst du dem Menschen nur, wenn er etwas entscheiden muss o
 2. `sudo ./scripts/add-repo.sh besitzer/repo` legt die Labels an, darunter `spec-ok` und `einsatzplan`.
 3. Konsole, *Betrieb*: beim Projekt *Riker darf entscheiden* ankreuzen. *Automerge als Vorgabe* nimmt dir den Klick je Aufgabe ab.
 4. Claude-Projekt mit dem Repo anlegen, die Rolle oben in die Anweisungen kopieren und zwei Aufgaben einrichten: alle drei Stunden die Runde, morgens der Bericht.
-5. Konsole, *Rollen*: die Adresse des Projekts eintragen, dann führt der Knopf auf der Startseite dorthin.
+5. Konsole, *Team*: die Adresse des Projekts eintragen, dann führt der Knopf auf der Startseite dorthin.
 
 Ausschalten geht jederzeit: Not-Aus, Modus *Individuell* oder den Haken wegnehmen. Bereits Gemergtes bleibt.

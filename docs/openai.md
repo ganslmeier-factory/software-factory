@@ -6,7 +6,7 @@ und Abnahme bleiben gleich. Codex lädt von selbst nur `AGENTS.md`, deshalb gibt
 
 ## Einstellen
 
-In der Konsole unter **Rollen** die Gruppe „OpenAI“ wählen oder in der Config:
+In der Konsole unter **Team** die Gruppe „OpenAI“ wählen oder in der Config:
 
 ```json
 "models": { "check": "openai:sol", "build": "claude-sonnet-5-6" },
