@@ -24,4 +24,4 @@ Anforderungen: [requirements.md](requirements.md)
 | 2.1 | E2E-Test / Messung / Sichtprüfung |
 
 ## Entscheidungen
-- **<Entscheidung>**: Begründung · Alternative: … · Abwägung: …
+- **<Entscheidung>**: Begründung · Alternative: … · Abwägung: … · Quelle: <Link, falls von außen>

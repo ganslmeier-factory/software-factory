@@ -45,7 +45,9 @@ Eigener Docker-Container pro Issue
 - **Job-Image** (`image/`): Claude Code, GitHub CLI, git, Node und Chromium (für Tests und Screenshots).
 - **Playbook** (`playbooks/factory.md`): die festen Regeln für jeden Lauf. Stages melden, bei Unklarheit fragen statt raten, Pflicht-Checks, nie selbst mergen.
 - **Workflow** (`workflows/kiro/`): Spec-Driven nach dem Muster von Kiro. Pro Feature `.DTG-Factory/specs/<feature>/` mit `requirements.md` (Mensch), `design.md` und `tasks.md` (Factory); projektweiter Kontext in `.DTG-Factory/steering/`. Projekte, die schon `.kiro/` haben, behalten diesen Ordner. Siehe [workflow.md](workflows/kiro/workflow.md).
-- **Stack-Packs** (`workflows/kiro/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `.DTG-Factory/steering/tech.md` des Projekts.
+- **Rollenprofile** (`playbooks/rollen/`): Expertise, Prüfpunkte und typische Fehler je Phase. Der Job hängt das Profil seiner Phase an das Playbook, bei Claude und OpenAI-Modellen gleich.
+- **Stack-Packs** (`workflows/kiro/stacks/`): Regeln für einen bestimmten Stack (`nextjs`, `supabase`, `python`, `ansible`, `asterisk`). Es gelten die in `.DTG-Factory/steering/tech.md` genannten und die, deren Stack die Aufgabe berührt.
+- **Fachwissen aus dem Web** (`workflows/expertise.json`): Jede Phase darf im Web, über MCP und in Skills geprüfter Herausgeber nachlesen. Siehe [docs/fachwissen.md](docs/fachwissen.md).
 - **Lokale Skills** (`local-skills/`): `kiro-init` (Steering-Dateien und Grundgerüst), `kiro-spec` (Anforderungen im Interview), `to-factory` (an die Factory übergeben), optional `kiro-from` (Spec aus einer bestehenden Website oder App, mit [Craft Anything](https://github.com/storytold/craft-anything) falls installiert, nur Clean-Room-Erfassung, kein Nachbau). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
 - **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 

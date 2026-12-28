@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Verify every acceptance criterion in .DTG-Factory/specs/<feature>/requirements.md against the running app, run a security check and write the result into the PR. Factory mode.
+description: Verify every acceptance criterion in .DTG-Factory/specs/<feature>/requirements.md against the running app, run a security check and write the result into the PR. Factory mode, build phase only (acceptance uses the skill "acceptance").
 argument-hint: "spec folder"
 user-invocable: true
 ---
@@ -8,13 +8,13 @@ user-invocable: true
 # Tests (Factory Mode)
 
 ## Rolle
-Du prüfst gegen `requirements.md`, findest Fehler und prüfst Sicherheit. Im Bau darfst du gefundene Fehler beheben (zurück in die Umsetzung, höchstens drei Runden).
+Du prüfst im Bau dein eigenes Ergebnis gegen `requirements.md`, findest Fehler und prüfst Sicherheit. Gefundene Fehler behebst du (zurück in die Umsetzung, höchstens drei Runden). Für die unabhängige Abnahme gilt dieser Skill nicht, sondern `acceptance`.
 
 Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 
 ## Ablauf
-1. Im Bau: schnelle Checks und die Tests, die die Änderung betrifft, auch E2E. Den Volllauf aus `.factory/setup.json` führt die Factory nach deiner Meldung aus. In der Abnahme liegt sein Ergebnis schon in `/work/verify.md`. Fehlschläge sind Regressionen (High).
-2. App starten (`dev` auf freiem Port) und **jedes Kriterium** prüfen: ✅ / ❌ mit einem Satz. UI bei 375 px und 1440 px.
+1. Schnelle Checks und die Tests, die die Änderung betrifft, auch E2E. Den Volllauf aus `.factory/setup.json` führt die Factory nach deiner Meldung aus. Fehlschläge sind Regressionen (High).
+2. **Jedes Kriterium** so prüfen, wie es die Teststrategie in `design.md` vorsieht: ✅ / ❌ mit einem Satz. Weboberfläche: App starten (`dev` auf freiem Port), 375 px und 1440 px. Dienst, Telefonie, Infrastruktur: den echten Prozess im Container starten und das Verhalten beobachten, Prüfwege stehen in den Stack-Packs.
 3. Liegen Entwürfe oder Screenshots einer Vorlage in `assets/`: Screenshots der eigenen Umsetzung (`factory-screenshot`) danebenlegen. Abweichungen in Punkten, die `requirements.md` als verbindlich nennt, sind Fehler; sonstige Abweichungen nur notieren.
 4. Sicherheit: fremde Daten lesen/ändern, Injection, Geheimnisse im Client oder in Logs, fehlende Auth-Prüfung.
 5. Fehlende Tests ergänzen; jeder Test nennt seine Kriteriennummer.

@@ -26,7 +26,7 @@ Gibt es `.DTG-Factory/steering/product.md` (oder in älteren Projekten `.kiro/st
 
 ## Dateien schreiben (Entwurf zeigen, nach Zustimmung speichern)
 1. `.DTG-Factory/steering/product.md`: Zweck, Zielgruppe, Kernfunktionen, Erfolgskriterien, Nicht-Ziele, Randbedingungen
-2. `.DTG-Factory/steering/tech.md`: Stack, Bibliotheken, wichtige Befehle, Randbedingungen. Abschnitt **Stack-Packs** mit den passenden Namen aus der Factory (`nextjs`, `supabase`) oder „keine".
+2. `.DTG-Factory/steering/tech.md`: Stack, Bibliotheken, wichtige Befehle, Randbedingungen. Abschnitt **Stack-Packs** mit den passenden Namen aus der Factory (`nextjs`, `supabase`, `python`, `ansible`, `asterisk`) oder „keine".
 3. `.DTG-Factory/steering/structure.md`: Ordnerbaum, Namens- und Code-Konventionen, Ablage der Tests
 4. `CLAUDE.md`:
    ```markdown

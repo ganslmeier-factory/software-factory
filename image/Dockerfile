@@ -25,9 +25,10 @@ COPY image/bin/ /usr/local/bin/
 COPY image/entrypoint.sh /factory/entrypoint.sh
 COPY image/preview.sh /factory/preview.sh
 COPY image/improve.sh /factory/improve.sh
-COPY image/codex-stream.mjs image/plan-merge.mjs image/merge-results.mjs /factory/
+COPY image/expertise.sh image/codex-stream.mjs image/plan-merge.mjs image/merge-results.mjs /factory/
 COPY playbooks/factory.md /factory/playbook.md
 COPY playbooks/improve.md /factory/improve.md
+COPY playbooks/rollen/ /factory/rollen/
 COPY workflows/ /factory/workflows/
 COPY local-skills/kiro-spec/template.md /factory/workflows/kiro/templates/requirements.md
 RUN chmod +x /usr/local/bin/factory-* /usr/local/bin/gh /factory/entrypoint.sh /factory/preview.sh /factory/improve.sh

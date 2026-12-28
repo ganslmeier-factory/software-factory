@@ -2,7 +2,7 @@
 
 Jede Rolle (Spec, Prüfung, Design, Umsetzung, Abnahme) kann statt Claude ein OpenAI-Modell nutzen. Die Jobs laufen dann mit
 [Codex CLI](https://learn.chatgpt.com/docs/non-interactive-mode) im selben Job-Image. Playbook, Skills, Status, Pull Request
-und Abnahme bleiben gleich. Der Verbesserungs-Lauf nutzt immer Claude.
+und Abnahme bleiben gleich. Codex lädt von selbst nur `AGENTS.md`, deshalb gibt der Job die `CLAUDE.md` des Projekts mit dem Auftrag mit. Der Verbesserungs-Lauf nutzt immer Claude.
 
 ## Einstellen
 
