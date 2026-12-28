@@ -58,6 +58,9 @@ export type MergeDecision = { action: "merge" } | { action: "wait"; reason: stri
 const HUMAN_FILE_RE = new RegExp(`^(${SPEC_DIR_RE}/(specs/[^/]+/requirements|steering/.+)\\.md|\\.github/workflows/.+)$`);
 const CHECK_OK = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
+/** Einziger Halt, den die Factory selbst auflöst: Alle anderen Bedingungen hat mergeDecision vorher geprüft. */
+export const CONFLICT_REASON = "Der Pull Request hat Konflikte mit dem Standard-Branch.";
+
 export function mergeDecision(pr: MergePr, files: string[], acceptedSha: string | undefined, defaultBranch: string): MergeDecision {
   const hold = (reason: string): MergeDecision => ({ action: "hold", reason });
   const wait = (reason: string): MergeDecision => ({ action: "wait", reason });
@@ -78,7 +81,7 @@ export function mergeDecision(pr: MergePr, files: string[], acceptedSha: string 
   const pending = (s: string) => s === "PENDING" || s === "EXPECTED";
   const red = checks.find((c) => !pending(c.state) && !CHECK_OK.has(c.state));
   if (red) return hold(`Der GitHub-Check „${red.name}“ ist nicht grün.`);
-  if (pr.mergeable === "CONFLICTING") return hold("Der Pull Request hat Konflikte mit dem Standard-Branch.");
+  if (pr.mergeable === "CONFLICTING") return hold(CONFLICT_REASON);
   if (checks.some((c) => pending(c.state))) return wait("GitHub-Checks laufen noch");
   if (pr.mergeable !== "MERGEABLE" || pr.mergeStateStatus === "UNKNOWN") return wait("GitHub prüft noch auf Konflikte");
   if (pr.mergeStateStatus === "BLOCKED") return hold("Die Branch-Regeln auf GitHub lassen den Merge nicht zu.");

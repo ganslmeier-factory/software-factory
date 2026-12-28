@@ -1,0 +1,160 @@
+// Tests für den Ablauf im Job-Container: image/entrypoint.sh mit echtem git, Agent und gh sind nachgestellt.
+// Ausführen: node --test runner/entrypoint.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mergePlan } from "../image/plan-merge.mjs";
+import { mergeResults } from "../image/merge-results.mjs";
+import { parsePlan } from "./plan.ts";
+
+const IMAGE = join(import.meta.dirname, "..", "image");
+const PLAN = "# Plan\n\n## S\n- [ ] M1 Erstes #7\n- [ ] M2 Zweites\n- [ ] M3 Drittes (braucht: M1)\n";
+
+/** Ein Ziel-Repo mit main und factory/7, dazu ein Agent (Bash), der je Runde agent.sh ausführt. */
+function setup(checks: Record<string, string>, agent = "true") {
+  const root = mkdtempSync(join(tmpdir(), "sf-job-")), at = (...p: string[]) => join(root, ...p);
+  for (const d of ["home", "work", "bin", "factory/workflows/kiro"]) mkdirSync(at(d), { recursive: true });
+  const env = { ...process.env, HOME: at("home"), PATH: `${at("bin")}:${process.env.PATH}`, FACTORY_WORK: at("work"), FACTORY_HOME: at("factory"),
+    ORIGIN: at("origin.git"), ROOT: root, REPO: "o/r", ISSUE: "7", BRANCH: "factory/7", GIT_CONFIG_NOSYSTEM: "1" } as Record<string, string>;
+  const git = (dir: string, ...a: string[]) => execFileSync("git", ["-C", dir, ...a], { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", at("origin.git")], { env });
+  writeFileSync(at("home/.gitconfig"), "[user]\nname = t\nemail = t@example.com\n");
+  execFileSync("git", ["clone", "-q", at("origin.git"), at("dev")], { env, stdio: "ignore" });
+  mkdirSync(at("dev/.factory"));
+  git(at("dev"), "checkout", "-q", "-B", "main");
+  const commit = (branch: string, files: Record<string, string>) => {
+    if (git(at("dev"), "branch", "--show-current") !== branch) git(at("dev"), "checkout", "-q", branch);
+    for (const [f, text] of Object.entries(files)) writeFileSync(at("dev", f), text);
+    git(at("dev"), "add", "-A"); git(at("dev"), "commit", "-qm", "x"); git(at("dev"), "push", "-q", "origin", branch);
+    return git(at("dev"), "rev-parse", "HEAD");
+  };
+  commit("main", { ".factory/setup.json": JSON.stringify({ checks }), "PLAN.md": PLAN, "a.txt": "a\n", "b.txt": "b\n" });
+  git(at("dev"), "checkout", "-q", "-b", "factory/7");
+  const own = commit("factory/7", { "a.txt": "neu\n", "PLAN.md": PLAN.replace("- [ ] M1", "- [x] M1") });
+  for (const f of readdirSync(join(IMAGE, "bin")).filter((f) => f.startsWith("factory-") && f !== "factory-git-setup")) copyFileSync(join(IMAGE, "bin", f), at("bin", f));
+  for (const f of ["codex-stream.mjs", "plan-merge.mjs", "merge-results.mjs"]) copyFileSync(join(IMAGE, f), at("factory", f));
+  const script = (name: string, text: string) => writeFileSync(at("bin", name), "#!/usr/bin/env bash\n" + text, { mode: 0o755 });
+  script("factory-git-setup", "true\n");
+  script("gh", `echo "$*" >> "$ROOT/gh.log"
+case "$1 $2" in
+  "repo clone") git clone -q "$ORIGIN" "$4" ;;
+  "repo view") echo main ;;
+  "issue comment") cat >> "$ROOT/comments" ;;
+esac\n`);
+  script("claude", `N=$(($(cat "$ROOT/round" 2>/dev/null || echo 0) + 1)); echo $N > "$ROOT/round"
+printf '%s\\n---\\n' "$*" >> "$ROOT/prompts"
+change() { echo "$1" > "$2"; git add -A; git commit -qm "$1"; git push -q origin HEAD; }
+built() { factory-report built "Fertig" --pr https://x/pull/5; }
+${agent}
+echo '{"type":"result","result":"Runde '$N'","session_id":"s","num_turns":2,"duration_ms":10,"total_cost_usd":'$N'}'\n`);
+  writeFileSync(at("factory/playbook.md"), "Playbook"); writeFileSync(at("work/prompt.md"), "Auftrag");
+  const read = (f: string) => (existsSync(at(f)) ? readFileSync(at(f), "utf8") : "");
+  return { at, git, commit, own, read,
+    run: (extra: Record<string, string> = {}) => spawnSync("bash", [join(IMAGE, "entrypoint.sh")], { env: { ...env, ...extra }, encoding: "utf8" }),
+    json: (f: string) => JSON.parse(read("work/" + f)),
+    remote: (ref = "factory/7") => git(at("origin.git"), "rev-parse", ref),
+    calls: () => read("calls").split("\n").filter(Boolean) };
+}
+const CALL = (name: string, then: string) => `echo ${name} >> "$ROOT/calls"; ${then}`;
+
+test("Bau: Der Agent meldet built und endet, danach laufen die Checks und die Factory meldet selbst", () => {
+  const w = setup({ test: CALL("test", '[ ! -e "$ROOT/agent" ]') }, 'touch "$ROOT/agent"; built; rm "$ROOT/agent"');
+  const r = w.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(w.json("status.json").status, "accepting");
+  assert.equal(w.json("verify.json").ok, true);
+  assert.equal(w.json("verify.json").sha, w.remote());
+  assert.equal(w.read("round").trim(), "1", "Agent lief nur einmal");
+  assert.match(w.read("comments"), /Abnahme folgt[\s\S]*Checks auf Commit/);
+  assert.equal(typeof w.json("waiting.json").seconds, "number");
+});
+
+test("Bau: Rotes geht mit Ausgabe an dieselbe Sitzung zurück, Kosten zählen einmal", () => {
+  const w = setup({ lint: CALL("lint", "true"), test: CALL("test", "echo KAPUTT; grep -q gut a.txt") }, 'if [ $N = 2 ]; then change gut a.txt; fi; built');
+  const r = w.run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(w.json("status.json").status, "accepting");
+  assert.deepEqual(w.calls(), ["lint", "test", "test", "lint", "test"], "roter Check zweimal, nach dem neuen Commit alles neu");
+  const prompts = w.read("prompts").split("\n---\n");
+  assert.ok(!prompts[0].includes("--continue"));
+  assert.match(prompts[1], /nicht grün \(Rückgabe 1 von 3\)[\s\S]*test[\s\S]*--continue/);
+  assert.match(w.read("work/verify-logs/test.log.1") + w.read("work/verify-logs/test.log"), /KAPUTT/);
+  const last = JSON.parse(w.read("work/claude.jsonl").trim().split("\n").pop()!);
+  assert.deepEqual([last.total_cost_usd, last.num_turns, last.result], [2, 4, "Runde 2"]);
+});
+
+test("Bau: Nach drei Rückgaben ist Schluss", () => {
+  const w = setup({ test: "false" }, 'change $N a.txt; built');
+  assert.equal(w.run().status, 0);
+  assert.equal(w.read("round").trim(), "4");
+  assert.equal(w.json("status.json").status, "failed");
+  assert.match(w.read("comments"), /Nach drei Runden[^\n]*test/);
+});
+
+test("Bau: Rückfrage und ungepushter Stand lösen keinen Volllauf aus", () => {
+  const q = setup({ test: CALL("test", "true") }, 'built; factory-report question "Befund" --question "A oder B?"');
+  assert.equal(q.run().status, 0);
+  assert.equal(q.json("status.json").status, "question");
+  assert.deepEqual(q.calls(), []);
+  const u = setup({ test: CALL("test", "true") }, 'echo x > a.txt; git commit -qam x; built > "$ROOT/out" 2>&1 || true');
+  u.run();
+  assert.match(u.read("out"), /nicht gepusht/);
+  assert.deepEqual(u.calls(), []);
+  assert.ok(!existsSync(u.at("work/built.json")));
+});
+
+test("Abnahme: Das Prüfergebnis liegt vor dem Prüfer bereit, ein Ausreißer wird benannt", () => {
+  const w = setup({ test: CALL("test", 'if [ -e "$ROOT/zweiter" ]; then true; else touch "$ROOT/zweiter"; false; fi') },
+    'cp "$FACTORY_WORK/verify.md" "$ROOT/gesehen"; factory-verify > "$ROOT/nochmal"');
+  assert.equal(w.run({ PHASE: "accept" }).status, 0);
+  assert.match(w.read("gesehen"), /✅ erst im zweiten Anlauf/);
+  assert.match(w.read("nochmal"), /schon bestanden/);
+  assert.equal(w.calls().length, 2, "der Prüfer wiederholt nichts Grünes");
+});
+
+test("Konflikt nur in PLAN.md: ohne Agent gelöst, geprüft und gepusht", () => {
+  const w = setup({ test: CALL("test", "true") });
+  const main = w.commit("main", { "PLAN.md": PLAN.replace("- [ ] M1 Erstes #7\n- [ ] M2 Zweites", "- [ ] M1 Erstes, genauer #7\n- [~] M2 Zweites #8"), "b.txt": "anders\n" });
+  const r = w.run({ MODE: "merge" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(w.json("status.json").status, "merged");
+  assert.deepEqual(w.git(w.at("origin.git"), "log", "-1", "--format=%P", "factory/7").split(" "), [w.own, main]);
+  assert.equal(w.json("verify.json").sha, w.remote());
+  const plan = w.git(w.at("origin.git"), "show", "factory/7:PLAN.md");
+  assert.match(plan, /- \[x\] M1 Erstes, genauer #7\n- \[~\] M2 Zweites #8/);
+  assert.equal(w.git(w.at("origin.git"), "show", "factory/7:a.txt"), "neu");
+  assert.equal(w.read("round"), "", "kein Agent");
+});
+
+test("Konflikt im Code oder rote Checks: nichts gepusht, ein Agent muss ran", () => {
+  const code = setup({ test: CALL("test", "true") });
+  code.commit("main", { "a.txt": "main\n" });
+  assert.equal(code.run({ MODE: "merge" }).status, 0);
+  assert.match(code.json("status.json").summary, /a\.txt/);
+  const red = setup({ test: "! grep -q kaputt b.txt" });
+  red.commit("main", { "b.txt": "kaputt\n" });
+  assert.equal(red.run({ MODE: "merge" }).status, 0);
+  assert.match(red.json("status.json").summary, /rot: test/);
+  for (const w of [code, red]) { assert.equal(w.json("status.json").status, "conflict"); assert.equal(w.remote(), w.own); }
+});
+
+test("PLAN.md: übernimmt nur Status und Issue des eigenen Schritts", () => {
+  const ours = PLAN.replace("- [ ] M2 Zweites", "- [~] M2 Zweites #9");
+  assert.equal(mergePlan(PLAN, ours, PLAN + "- [ ] M4 Neu\n"), ours + "- [ ] M4 Neu\n");
+  assert.deepEqual(parsePlan(mergePlan(PLAN, ours, PLAN.replace("Zweites", "Zweites (braucht: M1) #8"))!).phases[0].steps[1], { id: "M2", text: "M2 Zweites", status: "doing", issue: 9, issues: [8, 9], needs: ["M1"] });
+  assert.equal(mergePlan(PLAN, PLAN.replace("Zweites", "Umbenannt"), PLAN), null, "Text geändert");
+  assert.equal(mergePlan(PLAN, PLAN + "Zeile\n", PLAN), null, "Zeile ergänzt");
+  assert.equal(mergePlan(PLAN, PLAN.replace("- [ ] M1 Erstes #7", "- [ ] M1 Erstes"), PLAN), null, "Issue entfernt");
+  assert.equal(mergePlan(PLAN, ours, PLAN.replace("- [ ] M2 Zweites\n", "")), null, "Schritt auf main gestrichen");
+  assert.equal(mergePlan(PLAN, ours, PLAN.replace("- [ ] M2", "- [x] M2")), null, "beide Seiten ändern den Status");
+});
+
+test("Ergebniszeile: eine Runde bleibt wie sie ist, getrennte Sitzungen werden addiert", () => {
+  const l = (o: object) => JSON.stringify({ type: "result", num_turns: 1, duration_ms: 5, usage: { output_tokens: 10 }, ...o });
+  assert.equal(mergeResults(l({ total_cost_usd: 1 })), null);
+  const m = mergeResults([l({ session_id: "a", total_cost_usd: 1 }), l({ session_id: "a", total_cost_usd: 3 }), l({ session_id: "b", total_cost_usd: 2, is_error: true })].join("\n"))!;
+  assert.deepEqual([m.total_cost_usd, m.num_turns, m.usage.output_tokens, m.is_error], [5, 3, 30, true]);
+});

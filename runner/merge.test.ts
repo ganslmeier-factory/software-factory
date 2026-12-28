@@ -1,0 +1,200 @@
+// Tests für den Kurzweg bei Konflikten, das Zeitlimit ohne Wartezeit und den Neustart-Zähler (GitHub und Docker simuliert).
+// Ausführen: node --test runner/merge.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { consoleState, finish, overTime, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+
+const OLD = "aaaaaaa1", HEAD = "bbbbbbb2", MAIN = "ccccccc3";
+const tmp = () => mkdtempSync(join(tmpdir(), "sf-konflikt-"));
+
+function world() {
+  setFactoryLogin("bot");
+  const dir = tmp(), job = join(dir, "jobs", "o__r__7"), stateFile = join(dir, "state", "o__r__7.json");
+  mkdirSync(join(dir, "state")); mkdirSync(job, { recursive: true });
+  const cfg = (a = {}) => ({ repos: ["o/r"], label: "factory", maxParallel: 2, model: "opus", workflow: "kiro", pollSeconds: 60, jobTimeoutMinutes: 90, image: "x",
+    dataDir: dir, containerMemory: "3g", maxReworks: 2, automation: { mode: "auto", merge: "auto", mergeRepos: ["o/r"], ...a } }) as any;
+  const w = {
+    dir, job, cfg, stage: "review", mergeable: "CONFLICTING", head: OLD, parents: [OLD, MAIN], where: "behind", prFiles: "src/a.ts\n",
+    comments: [{ author: { login: "bot" }, body: "<!-- software-factory:review:accept -->\nok", createdAt: "" }] as any[],
+    runs: [] as string[][], notes: [] as string[], issueNotes: [] as string[],
+    state: (s?: object) => { if (s) writeFileSync(stateFile, JSON.stringify(s)); return existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {}; },
+    file: (name: string, v: unknown) => writeFileSync(join(job, name), typeof v === "string" ? v : JSON.stringify(v)),
+    metric: () => JSON.parse(readFileSync(join(dir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!),
+    mode: () => w.runs[0]?.find((x) => x.startsWith("MODE="))?.slice(5),
+    async tick(a = {}) { w.runs = []; w.notes = []; w.issueNotes = []; await tick(cfg(a)); },
+    async finish(mode: string, phase = "build", reason?: string, stopped = false, exitCode = 0) {
+      w.notes = []; w.issueNotes = [];
+      await finish(cfg(), { name: "c", repo: "o/r", issue: 7, phase, mode, running: false, startedAt: "2026-12-28T10:00:00Z", finishedAt: "2026-12-28T11:00:00Z", exitCode } as any, reason, stopped);
+    },
+  };
+  const issue = () => ({ number: 7, title: "t", body: "Spec: x", url: "u7", labels: ["factory", "factory:" + w.stage].map((name) => ({ name })), comments: w.comments });
+  (globalThis as any).Bun = { spawn(cmd: string[], opts: any) {
+    const a = cmd.join(" ");
+    let out = "", err = "";
+    if (a.includes("contents/PLAN.md")) out = JSON.stringify({ type: "file", encoding: "utf8", content: "## S\n- [ ] L1 #7\n" });
+    else if (a.includes("contents/")) err = "HTTP 404";
+    else if (a.includes("/git/ref/heads/")) out = w.head + "\n";
+    else if (a.includes("/commits/")) out = w.parents.join("\n") + "\n";
+    else if (a.includes("/compare/main...")) out = w.where + "\n";
+    else if (a === "gh api repos/o/r") out = '{"default_branch":"main","allow_merge_commit":true}';
+    else if (a.startsWith("gh issue list") && a.includes("--state open")) out = JSON.stringify([issue()]);
+    else if (a.startsWith("gh issue list")) out = "[]";
+    else if (a.startsWith("gh issue view")) out = JSON.stringify(issue());
+    else if (a.startsWith("gh issue edit")) w.stage = cmd[cmd.indexOf("--add-label") + 1]?.replace("factory:", "") ?? w.stage;
+    else if (a.startsWith("gh pr list")) out = a.includes("--state open") ? JSON.stringify([{ number: 5, url: "u5", state: "OPEN" }]) : "[]";
+    else if (a.startsWith("gh pr view")) out = JSON.stringify({ number: 5, url: "u5", state: "OPEN", isDraft: false, isCrossRepository: false, baseRefName: "main",
+      headRefOid: w.head, mergeable: w.mergeable, mergeStateStatus: "DIRTY", reviewDecision: "", statusCheckRollup: [] });
+    else if (a.startsWith("gh pr diff")) out = w.prFiles;
+    else if (a.startsWith("docker run")) w.runs.push(cmd);
+    return { stdout: new Blob([out]).stream(), stderr: new Blob([err]).stream(), kill() {},
+      exited: (async () => {
+        if (a.startsWith("gh pr comment")) w.notes.push(await opts.stdin.text());
+        if (a.startsWith("gh issue comment")) w.issueNotes.push(await opts.stdin.text());
+        return err ? 1 : 0;
+      })() };
+  } };
+  return w;
+}
+const green = (sha: string) => ({ sha, ok: true, results: [{ name: "test", exit: 0 }] });
+const clean = () => { consoleState.plans.clear(); consoleState.issues.clear(); consoleState.openIssues.clear(); };
+
+test("Konflikt nach bestandener Abnahme: Lauf ohne Agent und ohne Anmeldung, kein Hinweis an den Menschen", async () => {
+  const w = world();
+  w.state({ acceptedSha: OLD, designSha: "d" });
+  await w.tick({ merge: "approve" });
+  assert.equal(w.runs.length, 0, "ohne Automerge bleibt der Pull Request beim Menschen");
+  await w.tick({ paused: true });
+  assert.equal(w.runs.length, 0, "Not-Aus");
+  w.state({ acceptedSha: "anders" });
+  await w.tick();
+  assert.equal(w.runs.length, 0, "anderer Stand als der abgenommene");
+  w.state({ acceptedSha: OLD, designSha: "d" });
+  await w.tick({ maxRunsPerDay: 1, maxCostPerDay: 1 });
+  assert.equal(w.runs.length, 1);
+  assert.equal(w.mode(), "merge");
+  assert.ok(!w.runs[0].some((x) => /CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|CODEX_API_KEY/.test(x)), "keine Anmeldung im Container");
+  assert.deepEqual(w.notes, []);
+  assert.deepEqual(w.state(), { acceptedSha: OLD, designSha: "d", merging: "auto", merges: 1 });
+  clean();
+});
+
+test("Zusammengeführt und grün: Abnahme gilt für den neuen Stand weiter, kein Fehlschlag", async () => {
+  const w = world();
+  w.stage = "working"; w.head = HEAD;
+  w.state({ acceptedSha: OLD, merging: "auto", merges: 1 });
+  w.file("status.json", { status: "merged" }); w.file("verify.json", green(HEAD));
+  await w.finish("merge");
+  assert.deepEqual(w.state(), { acceptedSha: HEAD, merges: 1 });
+  assert.equal(w.stage, "review");
+  assert.match(w.notes[0], /eine zweite Abnahme gab es nicht/);
+  assert.deepEqual(w.issueNotes, []);
+  assert.equal(w.metric().phase, "merge");
+  clean();
+});
+
+test("Zusammengeführt, aber nicht nachweisbar: Abnahme gilt nicht weiter, der Mensch ist dran", async () => {
+  for (const [name, change] of Object.entries({
+    "Checks auf anderem Stand": (w: any) => w.file("verify.json", green(OLD)),
+    "Checks rot": (w: any) => w.file("verify.json", { ...green(HEAD), ok: false }),
+    "kein Merge": (w: any) => { w.parents = [OLD]; },
+    "zusätzlicher Commit": (w: any) => { w.parents = ["fremd", MAIN]; },
+    "Stand nicht von main": (w: any) => { w.where = "diverged"; },
+    "Spec geändert": (w: any) => { w.prFiles = ".kiro/specs/x/requirements.md\n"; },
+  })) {
+    const w = world();
+    w.stage = "working"; w.head = HEAD;
+    w.state({ acceptedSha: OLD, merging: "auto", merges: 1 });
+    w.file("status.json", { status: "merged" }); w.file("verify.json", green(HEAD));
+    change(w);
+    await w.finish("merge");
+    assert.deepEqual(w.state(), { acceptedSha: OLD, merges: 3 }, name);
+    assert.equal(w.stage, "review", name);
+    assert.equal(w.metric().status, "failed", name);
+  }
+  const w = world();
+  w.state({ acceptedSha: OLD, merging: "auto", merges: 2 });
+  await w.finish("merge", "build", "Not-Aus in der Konsole.", true, 137);
+  assert.deepEqual(w.state(), { acceptedSha: OLD, merges: 1 }, "Not-Aus verbraucht keinen Versuch");
+  clean();
+});
+
+test("Konflikt im Code: Agent bekommt nur diese Aufgabe, danach kurze Abnahme", async () => {
+  const w = world();
+  w.stage = "working";
+  w.state({ acceptedSha: OLD, merging: "auto", merges: 1 });
+  w.file("status.json", { status: "conflict", summary: "Konflikte in: src/a.ts" });
+  await w.finish("merge");
+  assert.equal(w.state().merging, "agent-next");
+  await w.tick();
+  assert.equal(w.mode(), "conflict");
+  assert.match(readFileSync(join(w.job, "prompt.md"), "utf8"), /löse nur die Konflikte[\s\S]*Konflikte in: src\/a\.ts/);
+  assert.equal(w.state().merging, "agent");
+
+  // Zeitlimit: Der nächste Versuch bleibt beim Konflikt und wird kein neuer Bau
+  await w.finish("conflict", "build", "Zeitlimit von 90 Minuten überschritten.", false, 137);
+  assert.equal(w.stage, "failed");
+  w.comments.push({ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->\nx", createdAt: "" });
+  await w.tick();
+  assert.equal(w.mode(), "conflict");
+  assert.equal(w.state().autoRetries, 1);
+
+  w.head = HEAD;
+  w.file("status.json", { status: "accepting", pr: "u5" }); w.file("verify.json", green(HEAD));
+  w.file("claude.jsonl", { type: "result", result: "ok" });
+  await w.finish("conflict");
+  assert.deepEqual(w.state(), { mergeFrom: OLD, merges: 1 });
+  w.stage = "accepting";
+  await w.tick();
+  assert.match(readFileSync(join(w.job, "prompt.md"), "utf8"), /Kurze Abnahme[\s\S]*aaaaaaa1/);
+  w.file("status.json", { status: "review", pr: "u5" }); w.file("verify.json", green(HEAD)); w.file("claude.jsonl", { type: "result", result: "ok" });
+  await w.finish("new", "accept");
+  assert.deepEqual(w.state(), { acceptedSha: HEAD, merges: 1 });
+  clean();
+});
+
+test("Lauf ohne Agent verloren: zurück ins Review statt neuer Bau", async () => {
+  const w = world();
+  w.stage = "working";
+  w.state({ acceptedSha: OLD, merging: "auto", merges: 1 });
+  await w.tick();
+  assert.equal(w.runs.length, 0);
+  assert.equal(w.stage, "review");
+  assert.deepEqual(w.state(), { acceptedSha: OLD, merges: 1 });
+  clean();
+});
+
+test("Selbst gemeldeter Fehlschlag: nur ein automatischer Neustart", async () => {
+  const w = world();
+  w.stage = "failed";
+  w.comments.push({ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->\nx", createdAt: "" });
+  await w.tick();
+  assert.equal(w.mode(), "retry");
+  w.file("status.json", { status: "failed" }); w.file("claude.jsonl", { type: "result", result: "ok" });
+  await w.finish("retry");
+  assert.equal(w.state().autoRetries, 1, "Zähler bleibt");
+  w.stage = "failed";
+  await w.tick();
+  assert.equal(w.runs.length, 0, "kein zweiter Neustart");
+  clean();
+});
+
+test("Zeitlimit zählt nur die Arbeit des Agenten, die Gesamtdauer ist trotzdem begrenzt", () => {
+  const dir = tmp(), now = 1_800_000_000_000;
+  assert.equal(waitedMinutes(dir, now), 0);
+  writeFileSync(join(dir, "waiting.json"), JSON.stringify({ seconds: 600, since: now / 1000 - 1200 }));
+  assert.equal(waitedMinutes(dir, now), 30);
+  writeFileSync(join(dir, "waiting.json"), JSON.stringify({ seconds: 600 }));
+  assert.equal(waitedMinutes(dir, now), 10);
+  assert.equal(overTime(95, 10, 90), null);
+  assert.match(overTime(101, 10, 90)!, /Zeitlimit von 90/);
+  assert.match(overTime(271, 271, 90)!, /Gesamtdauer von 270/);
+});
+
+test("Arbeitsordner: Nach dem Lauf ohne Agent beginnt jede Station leer", () => {
+  const dir = tmp(), uid = process.getuid!(), cfg = { dataDir: dir } as any;
+  const kept = (mode: string) => { const d = stationDir(cfg, "o/r", 7, "build", mode, uid), f = join(d, "x"), had = existsSync(f); writeFileSync(f, ""); return had; };
+  assert.deepEqual([kept("new"), kept("retry"), kept("merge"), kept("retry"), kept("conflict")], [false, true, false, false, false]);
+});

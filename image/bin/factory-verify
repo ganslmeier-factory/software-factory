@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Führt die Pflicht-Checks aus .factory/setup.json auf dem aktuellen Commit aus
-# und schreibt das Ergebnis nach /work/verify.json und /work/verify.md.
+# und schreibt das Ergebnis nach /work/verify.json und /work/verify.md, die vollständigen Ausgaben nach /work/verify-logs/.
 # Der Runner akzeptiert einen Bau nur, wenn verify.json grün ist und zum gepushten Commit passt.
 #
 #   factory-verify            (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
+#   factory-verify --alles    (auch Checks wiederholen, die auf diesem Commit schon grün waren)
+#
+# Auf demselben Commit laufen nur Checks, die noch nicht grün sind. FACTORY_VERIFY_RETRY=1 (setzt die Factory, wenn sie
+# selbst prüft): Ein roter Check läuft sofort ein zweites Mal. Hilft das, steht es in verify.md.
 set -uo pipefail
 
 WORKDIR="${FACTORY_WORK:-/work}"
+ALL=false
+[ "${1:-}" = "--alles" ] && { ALL=true; shift; }
 cd "${1:-$WORKDIR/repo}"
 if [ -n "$(git status --porcelain)" ]; then
   echo "Es gibt uncommittete Änderungen. Erst committen und pushen, dann prüfen." >&2
@@ -24,20 +30,50 @@ if ! CHECKS=$(jq -er '.checks | select(type == "object") | to_entries | map(sele
 fi
 
 SHA=$(git rev-parse HEAD)
+OLD="[]"
+if ! $ALL; then OLD=$(jq -c --arg sha "$SHA" 'if .sha == $sha and (.results | type) == "array" then .results else [] end' "$WORKDIR/verify.json" 2>/dev/null || echo "[]"); fi
+[ -n "$OLD" ] || OLD="[]"
+mkdir -p "$WORKDIR/verify-logs"
 RESULTS="[]"; FAILED=0
 MD="| Check | Befehl | Ergebnis |\n|---|---|---|\n"
+
+# Nach jedem Check speichern: Bricht der Lauf ab, bleiben die grünen Checks gültig. ok wird erst am Ende wahr.
+save() {
+  jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson ok "$1" '{sha:$sha, ok:$ok, results:$r, at:(now|todate)}' > "$WORKDIR/verify.json.tmp" \
+    && mv "$WORKDIR/verify.json.tmp" "$WORKDIR/verify.json"
+}
+save false
+
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
-  echo "▶ $NAME: $CMD"
-  OUT=$(bash -lc "$CMD" </dev/null 2>&1); CODE=$?
-  TAIL=$(printf "%s" "$OUT" | tail -n 25)
-  if [ $CODE -eq 0 ]; then echo "  ✓ bestanden"; ICON="✅"; else echo "  ✗ fehlgeschlagen (Exit $CODE)"; printf "%s\n" "$TAIL"; ICON="❌ Exit $CODE"; FAILED=1; fi
-  MD+="| $NAME | \`$CMD\` | $ICON |\n"
-  RESULTS=$(jq --arg n "$NAME" --arg c "$CMD" --argjson e $CODE --arg t "$TAIL" '. + [{name:$n, cmd:$c, exit:$e, tail:$t}]' <<<"$RESULTS")
+  LOG="$WORKDIR/verify-logs/$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_').log"
+  if jq -e --arg n "$NAME" --arg c "$CMD" 'any(.[]; .name == $n and .cmd == $c and .exit == 0)' <<<"$OLD" >/dev/null; then
+    echo "▶ $NAME: auf ${SHA:0:7} schon bestanden"
+    ENTRY=$(jq -c --arg n "$NAME" 'map(select(.name == $n))[0]' <<<"$OLD")
+  else
+    TRIES=0
+    while :; do
+      TRIES=$((TRIES + 1))
+      echo "▶ $NAME: $CMD"
+      bash -lc "$CMD" </dev/null >"$LOG" 2>&1; CODE=$?
+      [ $CODE -eq 0 ] && { echo "  ✓ bestanden"; break; }
+      echo "  ✗ fehlgeschlagen (Exit $CODE)"
+      { [ "${FACTORY_VERIFY_RETRY:-0}" = 1 ] && [ $TRIES -lt 2 ]; } || break
+      cp "$LOG" "$LOG.1"
+      echo "  Zweiter Anlauf"
+    done
+    TAIL=$(tail -n 25 "$LOG" | tail -c 4000 | iconv -c -f UTF-8 -t UTF-8)
+    [ $CODE -eq 0 ] || printf "%s\n" "$TAIL"
+    ENTRY=$(jq -cn --arg n "$NAME" --arg c "$CMD" --argjson e $CODE --arg t "$TAIL" --argjson a $TRIES '{name:$n, cmd:$c, exit:$e, tail:$t, attempts:$a}')
+  fi
+  RESULTS=$(jq -c --argjson e "$ENTRY" '. + [$e]' <<<"$RESULTS")
+  CODE=$(jq -r .exit <<<"$ENTRY"); TRIES=$(jq -r '.attempts // 1' <<<"$ENTRY")
+  if [ "$CODE" -eq 0 ]; then ICON="✅"; [ "$TRIES" -gt 1 ] && ICON="✅ erst im zweiten Anlauf"; else ICON="❌ Exit $CODE"; FAILED=1; fi
+  MD+="| $NAME | \`${CMD//%/%%}\` | $ICON |\n"
+  save false
 done <<< "$CHECKS"
 
-jq -n --arg sha "$SHA" --argjson r "$RESULTS" --argjson ok $([ $FAILED -eq 0 ] && echo true || echo false) \
-  '{sha:$sha, ok:$ok, results:$r, at:(now|todate)}' > "$WORKDIR/verify.json"
+[ $FAILED -eq 0 ] && save true
 printf "**Checks auf Commit \`%s\`**\n\n$MD" "${SHA:0:7}" > "$WORKDIR/verify.md"
-echo; [ $FAILED -eq 0 ] && echo "Alle Checks bestanden auf ${SHA:0:7}." || echo "Mindestens ein Check ist fehlgeschlagen."
+echo; [ $FAILED -eq 0 ] && echo "Alle Checks bestanden auf ${SHA:0:7}." || echo "Mindestens ein Check ist fehlgeschlagen. Vollständige Ausgaben: $WORKDIR/verify-logs/"
 exit $FAILED

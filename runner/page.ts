@@ -194,8 +194,8 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 const $=(s)=>document.querySelector(s);
 const esc=(t)=>String(t??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const POST=(body)=>({method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify(body)});
-const PHASE={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
-const PSHORT={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme"};
+const PHASE={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme",merge:"Zusammenführen"};
+const PSHORT={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme",merge:"Zusammenführen"};
 function prog(p){if(!p)return '<span class="muted">–</span>';
   const eta=p.overdue?'<span class="eta late">länger als üblich (sonst ~'+p.usualMinutes+' min)</span>':p.remainingMinutes!=null?'<span class="eta">noch ca. '+p.remainingMinutes+' min</span>':'<span class="eta">Restzeit noch unbekannt</span>';
   const how=p.basis==="tasks"?"Anteil abgehakter Aufgaben in tasks.md":"Laufzeit im Vergleich zur üblichen Dauer dieser Phase";

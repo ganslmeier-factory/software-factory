@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Holt den Standard-Branch in den aktuellen Branch, ohne Agent und ohne Push.
+# Konflikte löst es nur in PLAN.md, und dort nur, wenn der Branch nichts als Status und Issue-Nummer seines Schritts geändert hat.
+#
+#   factory-merge <standard-branch>     (im Repo-Ordner)
+#
+# Exit 0: zusammengeführt (Commit lokal). Exit 3: braucht einen Agenten, die Dateien mit Konflikt stehen auf stdout,
+# der Branch steht wieder auf dem alten Stand.
+set -uo pipefail
+MAIN="origin/${1:?Standard-Branch fehlt}"
+MERGER="${FACTORY_HOME:-/factory}/plan-merge.mjs"
+
+if git merge --quiet --no-ff --no-edit "$MAIN" >&2; then exit 0; fi
+FILES=$(git diff --name-only --diff-filter=U)
+if [ -z "$FILES" ]; then
+  git merge --abort >&2 || true
+  echo "Der Merge ist ohne Konflikt gescheitert." >&2
+  exit 1
+fi
+if [ "$FILES" = "PLAN.md" ]; then
+  TMP=$(mktemp -d)
+  if git show :1:PLAN.md > "$TMP/base" && git show :2:PLAN.md > "$TMP/ours" && git show :3:PLAN.md > "$TMP/theirs" \
+    && node "$MERGER" "$TMP/base" "$TMP/ours" "$TMP/theirs" > "$TMP/out"; then
+    cp "$TMP/out" PLAN.md
+    rm -rf "$TMP"
+    git add PLAN.md && git commit --quiet --no-edit >&2 && exit 0
+  fi
+  rm -rf "$TMP"
+fi
+git merge --abort >&2
+echo "$FILES"
+exit 3

@@ -13,7 +13,7 @@ Du prüfst gegen `requirements.md`, findest Fehler und prüfst Sicherheit. Im Ba
 Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 
 ## Ablauf
-1. Checks aus `.factory/setup.json`, dazu E2E-Tests, falls vorhanden. Fehlschläge sind Regressionen (High).
+1. Im Bau: schnelle Checks und die Tests, die die Änderung betrifft, auch E2E. Den Volllauf aus `.factory/setup.json` führt die Factory nach deiner Meldung aus. In der Abnahme liegt sein Ergebnis schon in `/work/verify.md`. Fehlschläge sind Regressionen (High).
 2. App starten (`dev` auf freiem Port) und **jedes Kriterium** prüfen: ✅ / ❌ mit einem Satz. UI bei 375 px und 1440 px.
 3. Liegen Entwürfe oder Screenshots einer Vorlage in `assets/`: Screenshots der eigenen Umsetzung (`factory-screenshot`) danebenlegen. Abweichungen in Punkten, die `requirements.md` als verbindlich nennt, sind Fehler; sonstige Abweichungen nur notieren.
 4. Sicherheit: fremde Daten lesen/ändern, Injection, Geheimnisse im Client oder in Logs, fehlende Auth-Prüfung.

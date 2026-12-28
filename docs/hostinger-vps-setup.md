@@ -268,7 +268,7 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 |---|---|---|
 | `maxParallel` | `2` | Wie viele Agent-Läufe gleichzeitig laufen (Prüfung, Entwicklung, Abnahme, Verbesserung), über alle Repos zusammen |
 | `model` | `opus` | Modell für alle Agents |
-| `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
+| `jobTimeoutMinutes` | `90` | Arbeitszeit des Agenten, danach wird ein Lauf abgebrochen. Pflicht-Checks ohne Agent zählen nicht, die Gesamtdauer endet beim Dreifachen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
