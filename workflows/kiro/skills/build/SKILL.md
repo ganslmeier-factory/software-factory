@@ -26,6 +26,11 @@ Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 5. Bei Bedarf `factory-report implementing "<Aufgabe n von m>"` als Zwischenstand
 
 ## Qualität
+Immer:
+- Eingaben an der Grenze prüfen, Fehler nicht verschlucken, Verhalten bei Ausfall eines Nachbarsystems und bei doppelter Ausführung bedenken
+- Keine Geheimnisse und keine personenbezogenen Daten in Code, Logs oder Testdaten
+
+Je nach Aufgabe, dazu die Stack-Packs:
 - Backend: Migrationen statt Hand-SQL, Zugriffsregeln, Eingaben prüfen, Auth auf geschützten Routen, keine Geheimnisse im Code
 - UI: Lade-, Fehler- und Leer-Zustand; 375 px und 1440 px; Tastatur bedienbar
 - Keine Mock-Daten im Ergebnis

@@ -1,0 +1,15 @@
+{
+  "mcp": {
+    "context7": "https://mcp.context7.com/mcp"
+  },
+  "skills": {
+    "anthropics/skills": "719bc4d770751e89b8937629f83a2f87bcdef070",
+    "openai/skills": "49f948faa9258a0c61caceaf225e179651397431",
+    "vercel-labs/agent-skills": "18e8440f8e9eebe072fe1617bf19af957e942a97",
+    "supabase/agent-skills": "c9be0e931b7930f7d02126d04774d904c381e7d7",
+    "trailofbits/skills": "c8b882174a4a67ef0ff56ea9eb1f02fd62e764e5",
+    "getsentry/skills": "6bc9c0e69772c3511c424a063e78f396566927dd",
+    "hashicorp/agent-skills": "5e30fa5c867ba6777c37e4206babfd08049c396f",
+    "astral-sh/claude-code-plugins": "5909ea5a409ca1c5cd089c5129fcd0c3467cf67f"
+  }
+}

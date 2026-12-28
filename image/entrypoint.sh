@@ -24,6 +24,7 @@ if [ -d "$HOME_DIR/workflows/$WORKFLOW/skills" ]; then
 fi
 
 factory-git-setup
+. "$HOME_DIR/expertise.sh"
 git config --global init.defaultBranch main
 
 cd "$WORK"
@@ -97,13 +98,18 @@ fi
 
 : > "$WORK/claude.jsonl"; : > "$WORK/claude.err"
 
+# Playbook plus Rollenprofil der Phase
+cat "$HOME_DIR/playbook.md" > "$WORK/system.md"
+if [ -f "$HOME_DIR/rollen/$PHASE.md" ]; then { printf '\n\n---\n\n'; cat "$HOME_DIR/rollen/$PHASE.md"; } >> "$WORK/system.md"; fi
+if [ "$AGENT" = codex ]; then codex_expertise; project_rules >> "$WORK/system.md"; else claude_expertise; fi
+
 # Eine Runde des Agenten. $1 = Datei mit dem Auftrag, $2 = "weiter" setzt die Sitzung fort. Ergebnis in CODE.
 run_agent() {
   set +e
   if [ "$AGENT" = codex ]; then
     log "Starte Codex ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
-    # Codex kennt keinen eigenen Systemprompt-Schalter: Das Playbook steht vor dem Auftrag. Jede Runde ist eine neue Sitzung.
-    { cat "$HOME_DIR/playbook.md"; printf '\n\n---\n\n'; cat "$WORK/prompt.md"; [ "${2:-}" = weiter ] && { printf '\n\n---\n\n'; cat "$1"; }; } > "$WORK/codex-prompt.md"
+    # Codex kennt keinen eigenen Systemprompt-Schalter: Playbook, Rollenprofil und Projektregeln stehen vor dem Auftrag. Jede Runde ist eine neue Sitzung.
+    { cat "$WORK/system.md"; printf '\n\n---\n\n'; cat "$WORK/prompt.md"; [ "${2:-}" = weiter ] && { printf '\n\n---\n\n'; cat "$1"; }; } > "$WORK/codex-prompt.md"
     export STARTED_MS=$(date +%s%3N)
     # Rohausgabe nach codex.jsonl, übersetzt nach claude.jsonl (Live-Schritte und Auswertung wie bei Claude Code)
     codex exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check \
@@ -116,7 +122,7 @@ run_agent() {
     log "Starte Claude Code ($MODEL, Phase: $PHASE, Workflow: $WORKFLOW) für $REPO#$ISSUE auf $BRANCH"
     local RESUME=(); [ "${2:-}" = weiter ] && RESUME=(--continue)
     claude -p "$(cat "$1")" "${RESUME[@]}" \
-      --append-system-prompt-file "$HOME_DIR/playbook.md" \
+      --append-system-prompt-file "$WORK/system.md" "${MCP_ARGS[@]}" \
       --add-dir "$HOME_DIR/workflows/$WORKFLOW" \
       --model "$MODEL" \
       --dangerously-skip-permissions \

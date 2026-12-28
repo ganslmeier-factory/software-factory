@@ -24,8 +24,8 @@ Gibt es im Repo `.kiro/`, gilt überall `.kiro/` statt `.DTG-Factory/`.
 Vorlage: `/factory/workflows/kiro/templates/design.md`. Pflicht:
 - Überblick, Architektur, Komponenten und Schnittstellen, Datenmodell
 - Fehlerbehandlung mit Bezug auf die FALLS-Kriterien
-- **Teststrategie**: für jedes Kriterium aus `requirements.md`, wie es geprüft wird (Unit, E2E, Messung, Sichtprüfung). Kein Kriterium ohne Prüfweg.
-- Entscheidungen mit Alternative und Abwägung
+- **Teststrategie**: für jedes Kriterium aus `requirements.md`, wie es geprüft wird (Unit, E2E, Messung, Sichtprüfung). Kein Kriterium ohne Prüfweg. Der Prüfweg muss im Job-Container laufen, sonst „(Mensch)“.
+- Entscheidungen mit Alternative und Abwägung. Stützt sich eine auf Wissen von außen, gehört der Link zur offiziellen Quelle dazu (Version nennen).
 
 Bei Hardware: Schaltungs- und Mechanik-Entscheidungen, Teileliste mit Bezugsquelle, Messaufbau für Mess-Kriterien.
 

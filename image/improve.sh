@@ -24,9 +24,14 @@ RUNS=$(ls /data/runs 2>/dev/null | wc -l)
 LINES=$(wc -l < /data/metrics.jsonl 2>/dev/null || echo 0)
 echo "[improve] $LINES Läufe in den Metriken, $RUNS Zusammenfassungen, Branch $BRANCH"
 
+# MCP-Server aus workflows/expertise.json
+WORK=/work; HOME_DIR=/factory
+. /factory/expertise.sh
+claude_expertise
+
 set +e
 claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen)." \
-  --append-system-prompt-file "$PLAYBOOK" \
+  --append-system-prompt-file "$PLAYBOOK" "${MCP_ARGS[@]}" \
   --model "$MODEL" \
   --dangerously-skip-permissions \
   --output-format stream-json --verbose \

@@ -45,7 +45,7 @@ Kriterien sind nummeriert: Anforderung 2, Kriterium 2.3.
 - **Design** (eigener Lauf) → Skill `design` → `design.md` + `tasks.md` in einem Commit
   - Steht in `requirements.md` `Design-Freigabe: ja`: Halt im Status Design-Review, weiter mit Label `design-ok`
 - **Umsetzung** → Skill `build`: `tasks.md` der Reihe nach, jede erledigte Aufgabe abhaken (`- [x]`) und committen
-- **Abnahme** (eigener Lauf, unabhängig) → Skill `qa`: jedes Kriterium aus `requirements.md` gegen die laufende Anwendung, Bericht in den PR
+- **Abnahme** (eigener Lauf, unabhängig) → Skill `acceptance`: jedes Kriterium aus `requirements.md` am laufenden Ergebnis, ändert nichts, Bericht in den PR. Der Skill `qa` gehört zur Umsetzung.
 
 Status auf dem Board: Neu → In Prüfung → Freigegeben → Design → (Design-Review) → Design fertig → In Arbeit → Abnahme → Review → Fertig.
 
@@ -55,4 +55,6 @@ Kein Spec-Ordner nötig. Das Issue beschreibt Ist und Soll. Design-Lauf: Fehler 
 
 ## Stack-Packs
 
-Steht in `.DTG-Factory/steering/tech.md` unter „Stack-Packs" ein Name, gelten zusätzlich die Regeln aus `/factory/workflows/kiro/stacks/<name>.md`.
+Steht in `.DTG-Factory/steering/tech.md` unter „Stack-Packs" ein Name, gelten zusätzlich die Regeln aus `/factory/workflows/kiro/stacks/<name>.md`. Vorhanden: `nextjs`, `supabase`, `python`, `ansible`, `asterisk`.
+
+Ein Pack gilt auch ohne Eintrag, wenn die Aufgabe diesen Stack im Repo berührt (jedes Pack nennt oben, woran man das erkennt), auch wenn dort „keine“ steht. Widerspricht ein Pack den Regeln des Projekts (`steering/`, `CLAUDE.md`, ADRs), gilt das Projekt.

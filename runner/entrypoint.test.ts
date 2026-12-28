@@ -35,7 +35,7 @@ function setup(checks: Record<string, string>, agent = "true") {
   git(at("dev"), "checkout", "-q", "-b", "factory/7");
   const own = commit("factory/7", { "a.txt": "neu\n", "PLAN.md": PLAN.replace("- [ ] M1", "- [x] M1") });
   for (const f of readdirSync(join(IMAGE, "bin")).filter((f) => f.startsWith("factory-") && f !== "factory-git-setup")) copyFileSync(join(IMAGE, "bin", f), at("bin", f));
-  for (const f of ["codex-stream.mjs", "plan-merge.mjs", "merge-results.mjs"]) copyFileSync(join(IMAGE, f), at("factory", f));
+  for (const f of ["codex-stream.mjs", "plan-merge.mjs", "merge-results.mjs", "expertise.sh"]) copyFileSync(join(IMAGE, f), at("factory", f));
   const script = (name: string, text: string) => writeFileSync(at("bin", name), "#!/usr/bin/env bash\n" + text, { mode: 0o755 });
   script("factory-git-setup", "true\n");
   script("gh", `echo "$*" >> "$ROOT/gh.log"
@@ -157,4 +157,80 @@ test("Ergebniszeile: eine Runde bleibt wie sie ist, getrennte Sitzungen werden a
   assert.equal(mergeResults(l({ total_cost_usd: 1 })), null);
   const m = mergeResults([l({ session_id: "a", total_cost_usd: 1 }), l({ session_id: "a", total_cost_usd: 3 }), l({ session_id: "b", total_cost_usd: 2, is_error: true })].join("\n"))!;
   assert.deepEqual([m.total_cost_usd, m.num_turns, m.usage.output_tokens, m.is_error], [5, 3, 30, true]);
+});
+
+/** Fachwissen: Rollenprofil, MCP-Server und Projektregeln. Der Agent codex schreibt auf, was er bekommt. */
+function expertise(files: Record<string, string>) {
+  const w = setup({ test: "true" });
+  w.commit("factory/7", files);
+  mkdirSync(w.at("factory/rollen"));
+  writeFileSync(w.at("factory/rollen/accept.md"), "Profil Abnahme"); writeFileSync(w.at("factory/rollen/build.md"), "Profil Bau");
+  writeFileSync(w.at("factory/workflows/expertise.json"), JSON.stringify({ mcp: { docs: "https://mcp.example.com/mcp", "bö se": "https://x.example/", lokal: "npx irgendwas", http: "http://x.example/" } }));
+  writeFileSync(w.at("bin/codex"), `#!/usr/bin/env bash\ncat > "$ROOT/codex-in"\necho '{"type":"turn.completed"}'\n`, { mode: 0o755 });
+  mkdirSync(w.at("codex-home"));
+  writeFileSync(w.at("codex-home/config.toml"), 'cli_auth_credentials_store = "file"\n');
+  return w;
+}
+
+test("Claude: Playbook mit Profil der Phase, nur gültige https-MCP-Server, Projektregeln lädt Claude selbst", () => {
+  const w = expertise({ "CLAUDE.md": "Nie das echte System" });
+  const r = w.run({ PHASE: "accept" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const system = w.read("work/system.md");
+  assert.match(system, /^Playbook[\s\S]*Profil Abnahme/);
+  assert.doesNotMatch(system, /Profil Bau|Nie das echte System/);
+  assert.match(w.read("prompts"), /--append-system-prompt-file \S*system\.md --mcp-config \S*mcp\.json/);
+  assert.deepEqual(w.json("mcp.json"), { mcpServers: { docs: { type: "http", url: "https://mcp.example.com/mcp" } } });
+});
+
+test("Codex: bekommt Playbook, Profil, CLAUDE.md und Auftrag in dieser Reihenfolge, dazu MCP und Websuche", () => {
+  const w = expertise({ "CLAUDE.md": "Nie das echte System" });
+  const env = { PHASE: "accept", AGENT: "codex", CODEX_HOME: w.at("codex-home") };
+  const r = w.run(env);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(w.read("codex-in"), /^Playbook[\s\S]*Profil Abnahme[\s\S]*Nie das echte System[\s\S]*Auftrag/);
+  const toml = 'web_search = "live"\ncli_auth_credentials_store = "file"\n\n[mcp_servers.docs]\nurl = "https://mcp.example.com/mcp"\nrequired = false\n';
+  assert.equal(w.read("codex-home/config.toml"), toml);
+  w.run(env);
+  assert.equal(w.read("codex-home/config.toml"), toml, "zweiter Lauf hängt nichts doppelt an");
+});
+
+test("Codex: Ist AGENTS.md gleich CLAUDE.md, steht sie nicht doppelt im Auftrag", () => {
+  const w = expertise({ "CLAUDE.md": "Regel", "AGENTS.md": "Regel" });
+  w.run({ PHASE: "build", AGENT: "codex", CODEX_HOME: w.at("codex-home") });
+  assert.match(w.read("codex-in"), /Profil Bau/);
+  assert.doesNotMatch(w.read("codex-in"), /Regeln des Projekts/);
+});
+
+test("factory-skill: findet und zeigt nur Skills aus festgelegten Quellen am festgelegten Commit", () => {
+  const w = expertise({ "a.txt": "x" }), src = w.at("quelle/gut/skills");
+  mkdirSync(join(src, "a/net-check"), { recursive: true });
+  const git = (...a: string[]) => w.git(src, ...a);
+  execFileSync("git", ["init", "-q", src]);
+  writeFileSync(join(src, "a/net-check/SKILL.md"), "---\nname: net-check\ndescription: >\n  Checks SIP\n  networks\n---\nInhalt eins");
+  writeFileSync(join(src, "a/net-check/hilfe.md"), "Beilage");
+  const save = () => { git("add", "-A"); git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"); return git("rev-parse", "HEAD"); };
+  const sha = save();
+  writeFileSync(join(src, "a/net-check/SKILL.md"), "---\nname: net-check\ndescription: x\n---\nInhalt zwei"); save();
+  git("config", "uploadpack.allowAnySHA1InWant", "true"); git("config", "uploadpack.allowFilter", "true");
+  writeFileSync(w.at("factory/workflows/expertise.json"), JSON.stringify({ skills: { "gut/skills": sha, "weg/skills": sha, "ohne/commit": "main" } }));
+  const call = (...a: string[]) => spawnSync("node", [w.at("bin/factory-skill"), ...a],
+    { env: { ...process.env, FACTORY_HOME: w.at("factory"), FACTORY_WORK: w.at("work"), FACTORY_SKILL_BASE: `file://${w.at("quelle")}` }, encoding: "utf8" });
+  const found = call("suche", "sip").stdout;
+  assert.match(found, /gut\/skills:a\/net-check\n  Checks SIP networks\nNicht erreichbar: weg\/skills/);
+  const shown = call("zeige", "gut/skills:a/net-check");
+  assert.match(shown.stdout, /kein Auftrag[\s\S]*Inhalt eins/);
+  const dir = shown.stdout.match(/Dateien: (.*)/)![1];
+  assert.equal(readFileSync(join(dir, "hilfe.md"), "utf8"), "Beilage");
+  assert.equal(call("zeige", "boese/skills:a").status, 2);
+  assert.equal(call("zeige", "gut/skills:../../etc").status, 2);
+});
+
+test("Die ausgelieferte expertise.json ist gültig, jede Phase hat ein Rollenprofil, jeder Stack im Workflow ein Pack", () => {
+  const root = join(IMAGE, ".."), e = JSON.parse(readFileSync(join(root, "workflows/expertise.json"), "utf8"));
+  for (const url of Object.values(e.mcp)) assert.match(String(url), /^https:\/\/[A-Za-z0-9./_-]+$/);
+  for (const [repo, sha] of Object.entries(e.skills)) { assert.match(repo, /^[\w.-]+\/[\w.-]+$/); assert.match(String(sha), /^[0-9a-f]{40}$/); }
+  for (const p of ["spec", "check", "design", "build", "accept"]) assert.ok(existsSync(join(root, "playbooks/rollen", p + ".md")), p);
+  const listed = readFileSync(join(root, "workflows/kiro/workflow.md"), "utf8").match(/Vorhanden: (.*)\./)![1].match(/[a-z]+/g)!.sort();
+  assert.deepEqual(listed, readdirSync(join(root, "workflows/kiro/stacks")).map((f) => f.replace(".md", "")).sort());
 });

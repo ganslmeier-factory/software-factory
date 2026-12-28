@@ -8,5 +8,5 @@
     - _Anforderungen: 2.1_
   - [ ] 2.2 <Teilaufgabe>
     - _Anforderungen: 2.2, 2.3_
-- [ ] 3. Tests für alle Kriterien, Checks grün
-  - _Anforderungen: alle_
+- [ ] 3. <Letzte Aufgabe, z. B. Dokumentation>. Jedes Kriterium hat jetzt einen Test aus seiner eigenen Aufgabe
+  - _Anforderungen: 3.1_

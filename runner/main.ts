@@ -552,7 +552,7 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ...(extra ? [`- ${extra}`] : []),
     ``, `## Issue: ${issue.title}`, ``, issue.body || "_(kein Text)_",
     ``, `## Verlauf`, ``, comments || "_(keine Kommentare)_",
-    ``, `Folge dem Factory-Playbook aus deinem System-Prompt. ${start}${plan}`,
+    ``, `Folge dem Factory-Playbook und deinem Rollenprofil (im System-Prompt oder am Anfang dieser Nachricht). ${start}${plan}`,
     ...(auto ? [``, AUTO_PROMPT] : []),
   ].join("\n");
 }
