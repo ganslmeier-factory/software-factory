@@ -5,6 +5,7 @@ import { stepIssues, stepKey, stepOf, unmetNeeds, waitsFor, type OpenIssue } fro
 import { DISPATCH_STALE_HOURS, ancestors, byPriority, type Dispatch, type Flag } from "./schedule.ts";
 import { isAutoMergeJob } from "./automerge.ts";
 import { LEAD_NAME } from "./lead.ts";
+import { TEAM } from "./team.ts";
 import { layoutTree } from "./tree.ts";
 
 export type Job = { repo: string; issue: number; phase: string; percent?: number | null };
@@ -70,7 +71,7 @@ function describe(c: Ctx, step: PlanStep, open: OpenIssue[], needs: string[]) {
     refs: live.map((i) => ({ number: i.number, url: i.url || `https://github.com/${c.repo}/issues/${i.number}`, title: i.title })),
     mergeJobs: jobs, mergeAuto: jobs.length > 0 && jobs.every((n) => isAutoMergeJob(c.mergeJobs, c.repo, n)),
   };
-  if (job) return { ...common, kind: "run", short: (PHASE[job.phase] ?? job.phase) + (job.percent != null ? `, ${job.percent} %` : ""), stand: `Läuft gerade: ${PHASE[job.phase] ?? job.phase} von #${job.issue}.` };
+  if (job) return { ...common, kind: "run", short: (PHASE[job.phase] ?? job.phase) + (job.percent != null ? `, ${job.percent} %` : ""), stand: `Läuft gerade: ${job.phase in TEAM ? `${TEAM[job.phase as keyof typeof TEAM]}, ` : ""}${PHASE[job.phase] ?? job.phase} von #${job.issue}.` };
   const stuck = mine.find((i) => STUCK.has(i.stage)), cur = stuck ?? mine[0];
   if (needs.length && (!cur || ["new", "rejected"].includes(cur.stage))) {
     return { ...common, kind: "wait", short: `nach ${needs.slice(0, 2).join(", ")}${needs.length > 2 ? " …" : ""}`, stand: cur ? "Startet von selbst, sobald die Vorgänger fertig sind." : "Noch nicht gestartet." };

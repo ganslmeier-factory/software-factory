@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parsePlan } from "./plan.ts";
 import { consoleState } from "./main.ts";
-import { MODEL_ALIASES, MODEL_CHOICES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
+import { MODEL_ALIASES, MODEL_CHOICES, ROLES, applyConfigUpdate, authorized, handler, tokenAuthorized, tileStatus, tileValue, jobActivity, nightlyView, publicConfig, weekStats, writeConfig } from "./console.ts";
 
 const base = { repos: ["a/b"], model: "opus", maxParallel: 2, preview: { host: "x", password: "geheim" }, console: { password: "pw" } };
 
@@ -264,6 +264,11 @@ test("Konsole: Skript der Seite ist gültiges JavaScript", async () => {
   const { PAGE } = await import("./page.ts");
   const script = PAGE.slice(PAGE.indexOf("<script>") + 8, PAGE.lastIndexOf("</script>"));
   assert.doesNotThrow(() => new Function(script));
+});
+
+test("Konsole: jede Phase hat ein Teammitglied mit eigenem Namen", () => {
+  assert.deepEqual(ROLES.map((r) => `${r.name}: ${r.person}`),
+    ["Spec: Uhura", "Prüfung: Spock", "Design: Geordi", "Umsetzung: O'Brien", "Abnahme: Worf", "Verbesserung: Data"]);
 });
 
 test("Kennzahlen: Durchlaufzeit, erste Abnahme, Rückfragen und Kosten je gemergter Aufgabe", async () => {

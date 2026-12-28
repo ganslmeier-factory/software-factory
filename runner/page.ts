@@ -2,6 +2,7 @@
 // Eine HTML-Seite ohne Abhängigkeiten. Daten kommen aus /api/state und /api/config, siehe console.ts.
 import { MAX_RUNS_PER_DAY } from "./automation.ts";
 import { LEAD_NAME } from "./lead.ts";
+import { HEAD_NAME, TEAM } from "./team.ts";
 import { BLOCK } from "./tree.ts";
 
 export const PAGE = /* html */ `<!doctype html>
@@ -106,7 +107,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 <nav role="tablist">
 <button role="tab" aria-selected="true" data-tab="plan">Plan</button>
 <button role="tab" aria-selected="false" data-tab="betrieb">Betrieb</button>
-<button role="tab" aria-selected="false" data-tab="rollen">Rollen</button>
+<button role="tab" aria-selected="false" data-tab="team">Team</button>
 <button role="tab" aria-selected="false" data-tab="zahlen">Zahlen</button>
 <button role="tab" aria-selected="false" data-tab="zugaenge">Zugänge</button>
 </nav>
@@ -145,12 +146,12 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
     <p><b>Neue Version der Factory:</b> Sie startet nichts Neues, lässt Laufendes fertig werden und spielt dann ein.</p>
     <p><b>${LEAD_NAME} meldet sich nicht:</b> Nach sechs Stunden ohne Einsatzplan siehst du das unter „Du bist dran“. Freigegebenes läuft weiter.</p>
     <p style="margin-bottom:0"><b>Fest, nicht abschaltbar:</b> Specs gibst du frei oder ${LEAD_NAME}, nie die Factory selbst. Sie deployt nie und hat keinen Zugriff auf Vault oder Produktion.</p></div>
-  <details class="fold card"><summary><h2 style="margin:0">Im Einzelnen</h2><span class="muted">Freigaben je Rolle, Zeitlimit, Speicher</span></summary>
+  <details class="fold card"><summary><h2 style="margin:0">Im Einzelnen</h2><span class="muted">Freigaben je Phase, Zeitlimit, Speicher</span></summary>
     <div class="seg" role="radiogroup" aria-label="Freigaben">
       <label><input type="radio" name="a-mode" value="auto"> <b>Automatik</b><span>alles ohne Rückfrage, innerhalb der festen Grenzen. ${LEAD_NAME} darf nur so entscheiden</span></label>
-      <label><input type="radio" name="a-mode" value="individual"> <b>Individuell pro Rolle</b><span>je Rolle Automatik oder Freigabe durch dich</span></label>
+      <label><input type="radio" name="a-mode" value="individual"> <b>Individuell je Phase</b><span>je Phase Automatik oder Freigabe durch dich</span></label>
     </div>
-    <div class="ox"><table style="margin:16px 0"><thead><tr><th>Rolle</th><th>Wo die Factory sonst anhält</th><th>Einstellung</th></tr></thead><tbody id="t-auto"></tbody></table></div>
+    <div class="ox"><table style="margin:16px 0"><thead><tr><th>Phase</th><th>Wo die Factory sonst anhält</th><th>Einstellung</th></tr></thead><tbody id="t-auto"></tbody></table></div>
     <div class="grid2">
       <div><label class="f" for="f-timeout">Zeitlimit pro Lauf (Minuten)</label><input type="number" id="f-timeout" min="10" max="480"></div>
       <div><label class="f" for="f-mem">Speicher pro Lauf</label><input type="text" id="f-mem" placeholder="3g"></div>
@@ -159,9 +160,9 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
     </div></details>
   <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
 </div></section>
-<section id="rollen" hidden><div class="narrow">
+<section id="team" hidden><div class="narrow">
   <div class="card"><h2>${LEAD_NAME}, Projektleiter</h2><p style="margin-top:-8px">Je Projekt wählbar. Name, Regeln und Befugnisse gelten für jeden Anbieter gleich.</p><div id="t-leads"></div></div>
-  <div class="card"><h2>Entwicklungsphasen</h2><p style="margin-top:-8px">Jede Phase läuft für sich. Du kannst Anbieter mischen, zum Beispiel für eine unabhängige Prüfung.</p>
+  <div class="card"><h2>${HEAD_NAME}, Leiter der Software Factory</h2><p style="margin-top:-8px">Jedes Teammitglied übernimmt eine Phase und behält seinen Namen, auch mit einem anderen Modell. Du kannst Anbieter mischen, zum Beispiel für eine unabhängige Prüfung.</p>
     <div id="t-roles"></div>
     <div class="rl"><div><label for="f-model"><strong>Standardmodell</strong><br><span class="muted">Für jede Phase ohne eigenes Modell</span></label></div><div><select id="f-model"></select></div></div>
     <div class="rl"><div><label for="f-gate"><strong>Halt nach dem Design</strong><br><span class="muted">Weiter geht es mit dem Label design-ok</span></label></div><div><select id="f-gate"><option value="spec">Wie in requirements.md</option><option value="always">Immer anhalten</option><option value="never">Nie anhalten</option></select></div></div>
@@ -196,6 +197,7 @@ const $=(s)=>document.querySelector(s);
 const esc=(t)=>String(t??"").replace(/[&<>"']/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const POST=(body)=>({method:"POST",headers:{"Content-Type":"application/json","X-Factory-Console":"1"},body:JSON.stringify(body)});
 const PHASE={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme",merge:"Zusammenführen"};
+const TEAM=${JSON.stringify(TEAM)};
 const PSHORT={spec:"Spec",check:"Prüfung",design:"Design",build:"Umsetzung",accept:"Abnahme",merge:"Zusammenführen"};
 function prog(p){if(!p)return '<span class="muted">–</span>';
   const eta=p.overdue?'<span class="eta late">länger als üblich (sonst ~'+p.usualMinutes+' min)</span>':p.remainingMinutes!=null?'<span class="eta">noch ca. '+p.remainingMinutes+' min</span>':'<span class="eta">Restzeit noch unbekannt</span>';
@@ -278,7 +280,7 @@ function render(){const s=STATE,p=project();if(!p)return;const a=s.automation,n=
   const next=p.next.length?'<dt>Nächste Plätze</dt><dd>'+p.next.map((i)=>'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.step||"#"+i.number)+'</a>').join(", ")+'</dd>':"";
   $("#lead").innerHTML=(d?"":'<p style="margin:0 0 12px">'+(p.lead?name+" hat noch keinen Einsatzplan geschrieben. Bis dahin gilt die Reihenfolge im Plan.":name+" darf in diesem Projekt gerade nicht selbst entscheiden. Einschalten unter Betrieb: Modus Automatik und der Haken beim Projekt.")+'</p>')
     +'<dl class="plan-dl">'+(d?d.sections.map((x)=>'<dt>'+esc(x.title)+'</dt><dd>'+esc(x.text)+'</dd>').join(""):"")+next+'</dl>';
-  $("#lead-chat").innerHTML=p.chatUrl?'<a class="btn" href="'+esc(p.chatUrl)+'" target="_blank" rel="noopener">Mit '+name+' sprechen</a>':'<span class="hint">Den Link zum Chat mit '+name+' trägst du unter Rollen ein.</span>';
+  $("#lead-chat").innerHTML=p.chatUrl?'<a class="btn" href="'+esc(p.chatUrl)+'" target="_blank" rel="noopener">Mit '+name+' sprechen</a>':'<span class="hint">Den Link zum Chat mit '+name+' trägst du unter Team ein.</span>';
   $("#turns").innerHTML=p.turns.map((t)=>'<li>'+(t.url?'<a href="'+esc(t.url)+'" target="_blank" rel="noopener">'+esc(t.text)+'</a>':'<b>'+esc(t.text)+'</b>')+'<br><span>'+esc(t.why)+'</span></li>').join("")||'<li>Gerade nichts.</li>';
   $("#turns-foot").textContent=p.withLead?(p.withLead===1?"Eine Aufgabe klärt":p.withLead+" Aufgaben klärt")+" gerade "+s.leadName+". Was dort länger als 24 Stunden stockt, erscheint hier.":p.lead?"Bei "+s.leadName+" liegt gerade nichts.":"";
   $("#plan-title").textContent=p.title||"Abarbeitungsplan "+p.repo.split("/")[1];
@@ -307,7 +309,7 @@ async function loadState(){
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
-      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+(j.agent==="codex"?' <span class="muted">· '+(j.auth==="key"?"Schlüssel":"Plus")+'</span>':'')+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
+      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+(TEAM[j.phase]&&PHASE[j.phase]?'<strong style="color:var(--fg1)">'+esc(TEAM[j.phase])+'</strong><br>':'')+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+(j.agent==="codex"?' <span class="muted">· '+(j.auth==="key"?"Schlüssel":"Plus")+'</span>':'')+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
       +'<tr class="sub"><td colspan="5">'+taskList(key,j.progress,openRuns)+'<details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
       +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
       +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
@@ -334,7 +336,7 @@ async function loadState(){
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}
 }
 
-// ---------- Betrieb und Rollen ----------
+// ---------- Betrieb und Team ----------
 const AROLES=[["check","Prüfung","Rückfrage bei unklarer Spec, Fehlschlag","trifft Annahmen und schreibt sie ins Issue"],
   ["design","Design","Design-Review (Label design-ok), Fehlschlag","hält nur an, wenn die Spec „Design-Freigabe: ja“ verlangt"],
   ["build","Umsetzung","Rückfrage, Fehlschlag","Annahmen statt Rückfrage"],
@@ -354,7 +356,7 @@ function resolvedName(r,v){if(!r||r.agent!=="codex")return modelName(r?r.model:v
 function readModel(sel){if(sel.value!=="__custom")return sel.value;const v=prompt("Modellname",sel.dataset.custom||"");return v===null?null:v.trim();}
 async function loadConfig(){
   const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;ALIASES=d.aliases;OPENAI=d.openai||[];
-  $("#t-roles").innerHTML=d.roles.map((r)=>{const res=d.resolved&&d.resolved[r.key];return '<div class="rl"><div><label for="r-'+r.key+'"><strong>'+esc(r.name)+'</strong><br><span class="muted">'+esc(r.what)+'</span></label></div><div>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)
+  $("#t-roles").innerHTML=d.roles.map((r)=>{const res=d.resolved&&d.resolved[r.key];return '<div class="rl"><div><label for="r-'+r.key+'"><strong>'+esc(r.person)+'</strong> · '+esc(r.name)+'<br><span class="muted">'+esc(r.what)+'</span></label></div><div>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)
     +'<div class="hint" title="'+esc(d.effective[r.key])+'">Läuft mit '+esc(resolvedName(res,d.effective[r.key]))+(res&&res.note?". "+esc(res.note):"")+'</div></div></div>';}).join("");
   $("#t-leads").innerHTML=(CFG.repos||[]).map((r,i)=>{const l=(CFG.leads||{})[r]||{};return '<div class="rl"><div><label for="ld-'+i+'"><strong>'+esc(r.split("/")[1])+'</strong><br><span class="muted">Plant, klärt Rückfragen, ist dein Ansprechpartner</span></label></div><div><select id="ld-'+i+'"><option>Claude</option><option disabled>ChatGPT (noch nicht eingerichtet)</option></select>'
     +'<input type="text" inputmode="url" data-chat="'+esc(r)+'" aria-label="Link zum Chat für '+esc(r)+'" placeholder="Link zum Chat, https://claude.ai/…" value="'+esc(l.chatUrl||"")+'" style="margin-top:8px"></div></div>';}).join("");
