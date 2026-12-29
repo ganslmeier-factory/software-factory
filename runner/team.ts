@@ -3,4 +3,4 @@
 // Der Projektleiter steht in lead.ts (LEAD_NAME), das reine Zusammenführen läuft ohne Agent und hat keinen Namen.
 
 export const HEAD_NAME = "Scotty";
-export const TEAM = { spec: "Uhura", check: "Spock", design: "Geordi", build: "O'Brien", accept: "Worf", improve: "Data" } as const;
+export const TEAM = { spec: "Uhura", check: "Spock", design: "Geordi", build: "Torres", accept: "Worf", improve: "Data" } as const;

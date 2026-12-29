@@ -271,7 +271,7 @@ test("Konsole: Skript der Seite ist gültiges JavaScript", async () => {
 
 test("Konsole: jede Phase hat ein Teammitglied mit eigenem Namen", () => {
   assert.deepEqual(ROLES.map((r) => `${r.name}: ${r.person}`),
-    ["Spec: Uhura", "Prüfung: Spock", "Design: Geordi", "Umsetzung: O'Brien", "Abnahme: Worf", "Verbesserung: Data"]);
+    ["Spec: Uhura", "Prüfung: Spock", "Design: Geordi", "Umsetzung: Torres", "Abnahme: Worf", "Verbesserung: Data"]);
 });
 
 test("Kennzahlen: Durchlaufzeit, erste Abnahme, Rückfragen und Kosten je gemergter Aufgabe", async () => {

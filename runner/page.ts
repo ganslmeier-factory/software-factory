@@ -167,7 +167,7 @@ ${CHART_CSS}
 </div></section>
 <section id="team" hidden><div class="narrow">
   <div class="card"><h2>${LEAD_NAME}, Projektleiter</h2><p style="margin-top:-8px">Je Projekt wählbar. Name, Regeln und Befugnisse gelten für jeden Anbieter gleich.</p><div id="t-leads"></div></div>
-  <div class="card"><h2>${HEAD_NAME}, Leiter der Software Factory</h2><p style="margin-top:-8px">Jedes Teammitglied übernimmt eine Phase und behält seinen Namen, auch mit einem anderen Modell. Du kannst Anbieter mischen, zum Beispiel für eine unabhängige Prüfung.</p>
+  <div class="card"><h2>${HEAD_NAME}, Head of Software Factory</h2><p style="margin-top:-8px">Jedes Teammitglied übernimmt eine Phase und behält seinen Namen, auch mit einem anderen Modell. Du kannst Anbieter mischen, zum Beispiel für eine unabhängige Prüfung.</p>
     <div id="t-roles"></div><p class="hint" id="u-tokens" style="margin:0 0 12px"></p>
     <div class="rl"><div><label for="f-model"><strong>Standardmodell</strong><br><span class="muted">Für jede Phase ohne eigenes Modell</span></label></div><div><select id="f-model"></select></div></div>
     <div class="rl"><div><label for="f-gate"><strong>Halt nach dem Design</strong><br><span class="muted">Weiter geht es mit dem Label design-ok</span></label></div><div><select id="f-gate"><option value="spec">Wie in requirements.md</option><option value="always">Immer anhalten</option><option value="never">Nie anhalten</option></select></div></div>
