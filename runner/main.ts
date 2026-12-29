@@ -480,6 +480,17 @@ async function syncBoard(cfg: Config, url: string, status: string, step?: string
 const containerName = (repo: string, n: number) => `sf-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${n}`;
 export const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${repo.replace("/", "__")}__${n}`);
 const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
+/**
+ * Testsperre: eine Datei für alle Jobs, nur lesbar eingebunden. factory-verify und die volle Testreihe sperren sie mit flock,
+ * damit auf dem Server immer nur einer testet. Der Kernel gibt sie frei, sobald der Prozess endet, auch nach docker kill.
+ */
+export const CHECK_LOCK = "/run/factory/checks.lock";
+export function lockMount(cfg: Config): string[] {
+  const file = join(cfg.dataDir, "locks", "checks.lock");
+  mkdirSync(join(cfg.dataDir, "locks"), { recursive: true });
+  if (!existsSync(file)) writeFileSync(file, "", { mode: 0o644 });
+  return ["-v", `${file}:${CHECK_LOCK}:ro`];
+}
 const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g"];
 
 export async function listContainers(): Promise<Container[]> {
@@ -661,7 +672,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const name = containerName(repo, issue.number);
   const dir = stationDir(cfg, repo, issue.number, phase, mode);
   // verify.json bleibt, wo die Station weitermacht: Auf demselben Commit laufen grüne Checks nicht noch einmal
-  for (const f of ["status.json", "built.json", "waiting.json"]) rmSync(join(dir, f), { force: true });
+  for (const f of ["status.json", "built.json", "waiting.json", "queue.json"]) rmSync(join(dir, f), { force: true });
   if (phase === "accept") {
     const v = readJobFile(verifiedFile(cfg, repo, issue.number), 200_000);
     if (v) writeJobFile(join(dir, "verify.json"), v);
@@ -696,7 +707,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     ...access.args, ...agent.args, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
-    "-v", `${dir}:/work`, ...scenarioMount,
+    "-v", `${dir}:/work`, ...scenarioMount, ...(phase === "build" || phase === "accept" ? lockMount(cfg) : []),
     await imageFor(cfg, repo, branchFor(issue.number, phase)),
   ], { ...access.env, ...agent.env });
   log("job:started", { repo, issue: issue.number, phase, mode, model: choice.model, agent: choice.agent, auth: choice.auth, container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
@@ -800,17 +811,19 @@ export async function uploadShots(repo: string, issue: number, dir: string) {
  * Wie viele Minuten eines Laufs auf die Pflicht-Checks entfielen, während kein Agent lief (waiting.json aus entrypoint.sh).
  * Das Zeitlimit gilt nur für den Rest. Die Datei liegt beim Job, deshalb begrenzt HARD_LIMIT zusätzlich die Gesamtdauer.
  */
-export function waitedMinutes(dir: string, now = Date.now()): number {
-  const w = readJobJson(join(dir, "waiting.json"), 10_000);
+export function waitedMinutes(dir: string, now = Date.now(), file = "waiting.json"): number {
+  const w = readJobJson(join(dir, file), 10_000);
   const seconds = Number(w?.seconds) || 0, since = Number(w?.since) || 0;
   return Math.max(0, seconds + (since > 0 ? Math.max(0, now / 1000 - since) : 0)) / 60;
 }
-/** Gesamtdauer höchstens so viele Zeitlimits, Checks mitgezählt */
+/** Davon Warten auf die Testsperre, weil ein anderer Job testet (queue.json aus factory-verify) */
+export const queuedMinutes = (dir: string, now = Date.now()) => waitedMinutes(dir, now, "queue.json");
+/** Gesamtdauer höchstens so viele Zeitlimits, Checks mitgezählt. Warten auf die Testsperre kommt höchstens noch einmal so lange dazu. */
 export const HARD_LIMIT = 3;
 
 /** Grund, einen laufenden Container zu beenden, oder null */
-export function overTime(minutes: number, waited: number, limit: number): string | null {
-  if (minutes > limit * HARD_LIMIT) return `Gesamtdauer von ${limit * HARD_LIMIT} Minuten überschritten, die Pflicht-Checks mitgerechnet.`;
+export function overTime(minutes: number, waited: number, limit: number, queued = 0): string | null {
+  if (minutes - Math.min(queued, limit * HARD_LIMIT) > limit * HARD_LIMIT) return `Gesamtdauer von ${limit * HARD_LIMIT} Minuten überschritten, die Pflicht-Checks mitgerechnet.`;
   return minutes - waited > limit ? `Zeitlimit von ${limit} Minuten überschritten.` : null;
 }
 
@@ -979,6 +992,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
     status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
     ...(waitedMinutes(dir) > 0 ? { checkSeconds: Math.round(waitedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}),
+    ...(queuedMinutes(dir) > 0 ? { queueSeconds: Math.round(queuedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}), // in checkSeconds enthalten
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
     ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}), ...fallbackMark,
   }) + "\n");
@@ -1597,12 +1611,25 @@ async function startSuite(cfg: Config, repo: string, command: string, before?: n
   await docker(["rm", "-f", name]).catch(() => {});
   const image = await imageFor(cfg, repo);
   const sha = await fetchSource(repo, image, src);
+  // Die Testreihe wartet wie factory-verify auf die Testsperre. state/started sagt, ab wann das Zeitlimit zählt.
+  const state = join(src, "state");
+  mkdirSync(state, { recursive: true });
+  rmSync(join(state, "started"), { force: true });
+  chownSync(state, CONTAINER_UID, CONTAINER_UID);
+  const lock = `if [ -r ${CHECK_LOCK} ] && command -v flock >/dev/null; then exec 9<${CHECK_LOCK}; flock 9; fi; touch /state/started`;
   // Ohne Zugangsdaten: Die Testreihe braucht nur den Code
   await docker(["run", "-d", "--name", name, "--label", "sf.suite=1", "--label", `sf.repo=${repo}`, ...agentLimits(cfg),
-    "-v", `${src}/app:/work`, "-w", "/work", "--entrypoint", "bash", image, "-lc", `{ ${command}\n} 2>&1`]);
+    "-v", `${src}/app:/work`, "-v", `${state}:/state`, ...lockMount(cfg), "-w", "/work", "--entrypoint", "bash", image, "-lc", `${lock}; { ${command}\n} 2>&1 9<&-`]);
   writeSuite(cfg.dataDir, { name: "Volle Testreihe", repo, onDemand: true, state: "running", sha, startedAt: new Date().toISOString(), finishedAt: "", exitCode: null, summary: "",
     ...(old?.issue ? { issue: old.issue, issueUrl: old.issueUrl } : {}), ...(before ? { before } : {}) });
   log("suite:started", { repo, sha, before });
+}
+
+/** Das Zeitlimit zählt ab der Testsperre. Bekommt die Testreihe sie nie, ist nach dem Dreifachen Schluss. */
+export function suiteLate(cfg: Config, repo: string, startedAt: number, now = Date.now()): boolean {
+  let since = startedAt, limit = cfg.jobTimeoutMinutes * HARD_LIMIT;
+  try { since = statSync(join(suiteWork(cfg, repo), "state", "started")).mtimeMs; limit = cfg.jobTimeoutMinutes; } catch {}
+  return (now - since) / 60_000 > limit;
 }
 
 /** Beendete Testreihen auswerten, zu lange abbrechen. Liefert, wie viele noch laufen. */
@@ -1610,7 +1637,7 @@ export async function syncSuites(cfg: Config, paused: boolean): Promise<number> 
   const all = await listSuites();
   let running = 0;
   for (const c of all) {
-    const s = readSuite(cfg.dataDir, c.repo), late = (Date.now() - Date.parse(c.startedAt)) / 60_000 > cfg.jobTimeoutMinutes;
+    const s = readSuite(cfg.dataDir, c.repo), late = suiteLate(cfg, c.repo, Date.parse(c.startedAt));
     if (c.running && !late && !paused) { running++; continue; }
     if (c.running) await docker(["kill", c.name]).catch(() => {});
     try {
@@ -1710,7 +1737,7 @@ async function tick(cfg: Config) {
       if (!c.running) { await finish(cfg, c); continue; }
       const minutes = (Date.now() - Date.parse(c.startedAt)) / 60000;
       const waited = c.mode === "merge" ? minutes : waitedMinutes(jobDir(cfg, c.repo, c.issue));
-      const over = overTime(minutes, waited, cfg.jobTimeoutMinutes);
+      const over = overTime(minutes, waited, cfg.jobTimeoutMinutes, queuedMinutes(jobDir(cfg, c.repo, c.issue)));
       if (over) {
         log("job:timeout", { repo: c.repo, issue: c.issue, minutes: Math.round(minutes), checks: Math.round(waited) });
         await docker(["kill", c.name]).catch(() => {});

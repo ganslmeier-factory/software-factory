@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consoleState, finish, overTime, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+import { consoleState, finish, overTime, queuedMinutes, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
 
 const OLD = "aaaaaaa1", HEAD = "bbbbbbb2", MAIN = "ccccccc3";
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-konflikt-"));
@@ -193,6 +193,11 @@ test("Zeitlimit zählt nur die Arbeit des Agenten, die Gesamtdauer ist trotzdem 
   assert.equal(overTime(95, 10, 90), null);
   assert.match(overTime(101, 10, 90)!, /Zeitlimit von 90/);
   assert.match(overTime(271, 271, 90)!, /Gesamtdauer von 270/);
+  writeFileSync(join(dir, "queue.json"), JSON.stringify({ seconds: 60, since: now / 1000 - 540 }));
+  assert.equal(queuedMinutes(dir, now), 10);
+  assert.equal(overTime(279, 279, 90, 10), null, "Warten auf die Testsperre zählt nicht");
+  assert.match(overTime(281, 281, 90, 10)!, /Gesamtdauer von 270/);
+  assert.match(overTime(541, 541, 90, 1e9)!, /Gesamtdauer/, "auch das Warten ist begrenzt");
 });
 
 test("Arbeitsordner: Nach dem Lauf ohne Agent beginnt jede Station leer", () => {

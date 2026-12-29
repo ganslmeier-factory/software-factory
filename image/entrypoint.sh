@@ -28,7 +28,7 @@ factory-git-setup
 git config --global init.defaultBranch main
 
 cd "$WORK"
-rm -f built.json waiting.json
+rm -f built.json waiting.json queue.json
 if [ ! -d repo/.git ]; then
   log "Klone $REPO"
   gh repo clone "$REPO" repo -- --quiet
