@@ -24,6 +24,7 @@ import { stepBuilt, stepKey } from "./picks.ts";
 import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
 import { TEAM } from "./team.ts";
+import { history, mergedTasks, parseMetrics } from "./history.ts";
 import { monthlyTokens } from "./usage.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
@@ -199,21 +200,10 @@ export function weekStats(metrics: string, now = Date.now()) {
  */
 export function flowStats(metrics: string, now = Date.now(), days = 30) {
   const cutoff = now - days * 86400_000;
-  const rows = metrics.split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((r) => r && r.repo && r.issue);
-  const byTask = new Map<string, any[]>();
-  for (const r of rows) { const k = `${r.repo}#${r.issue}`; byTask.set(k, [...(byTask.get(k) ?? []), r]); }
-  const merged = [...byTask.values()].filter((rs) => rs.some((r) => r.phase === "done" && Date.parse(r.t) >= cutoff));
-  const hours: number[] = [];
-  let firstPass = 0, withAccept = 0, questions = 0, cost = 0;
-  for (const rs of merged) {
-    const done = Math.max(...rs.filter((r) => r.phase === "done").map((r) => Date.parse(r.t)));
-    const runs = rs.filter((r) => r.phase !== "done" && Date.parse(r.t) <= done);
-    if (runs.length) hours.push((done - Math.min(...runs.map((r) => Date.parse(r.t) - (r.seconds ?? 0) * 1000))) / 3600_000);
-    const acc = runs.find((r) => r.phase === "accept");
-    if (acc) { withAccept++; if (acc.status === "review") firstPass++; }
-    questions += runs.filter((r) => r.status === "question").length;
-    cost += runs.reduce((a, r) => a + (typeof r.costUsd === "number" ? r.costUsd : 0), 0);
-  }
+  const merged = mergedTasks(parseMetrics(metrics)).filter((m) => m.done >= cutoff);
+  const hours = merged.flatMap((m) => m.hours ?? []);
+  const withAccept = merged.filter((m) => m.firstPass !== null).length, firstPass = merged.filter((m) => m.firstPass).length;
+  const questions = merged.reduce((a, m) => a + m.questions, 0), cost = merged.reduce((a, m) => a + m.cost, 0);
   const sorted = [...hours].sort((a, b) => a - b), m = sorted.length >> 1;
   const median = sorted.length ? (sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2) : null;
   return {
@@ -423,7 +413,7 @@ async function state(cfg: Config) {
     automation: { ...a, night: consoleState.night },
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
-    stats: weekStats(metrics), flow: flowStats(metrics),
+    stats: weekStats(metrics), flow: flowStats(metrics), history: history(metrics),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",

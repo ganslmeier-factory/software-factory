@@ -82,6 +82,8 @@ Jeder Lauf wird mit Dauer, Schritten, Tokens und Ergebnis in `/var/lib/software-
 
 **Kennzahlen in der Konsole.** Die Karte „Leistung · 30 Tage“ zeigt je gemergter Aufgabe: Durchlaufzeit vom ersten Lauf bis zum Merge (Median), wie oft die Abnahme beim ersten Mal besteht, Rückfragen und Kosten-Gegenwert. Der Merge-Zeitpunkt steht als Zeile mit Phase `done` in `metrics.jsonl`; erfasst wird er ab dieser Version.
 
+**Verlauf in der Konsole.** Darunter zeigt die Karte „Verlauf“ je Tag oder je Woche: Läufe und davon fehlgeschlagene, erste Abnahmen und davon bestandene, gemergte Aufgaben, Durchlaufzeit, Dauer der Umsetzung und Kosten-Gegenwert. Der Verlauf reicht so weit zurück wie `metrics.jsonl`, nur Merges und Durchlaufzeit beginnen mit dem ersten erfassten Merge. Bei Zeiten ist jeder Punkt eine Aufgabe bzw. ein Lauf, einen Median gibt es erst ab drei Werten. „Erste Abnahme“ zählt hier alle Aufgaben am Tag ihrer ersten Abnahme, die Karte „Leistung“ nur gemergte. Tage und Wochen gelten nach Berliner Zeit.
+
 Auswertung auf dem Server:
 
 ```bash

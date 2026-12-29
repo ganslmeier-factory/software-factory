@@ -1,6 +1,7 @@
 // Software Factory – Seite der Konsole (ORRYX Design System: Tiefblau, Cyber-Gelb als einziger Akzent, 8-px-Raster)
 // Eine HTML-Seite ohne Abhängigkeiten. Daten kommen aus /api/state und /api/config, siehe console.ts.
 import { MAX_RUNS_PER_DAY } from "./automation.ts";
+import { CHART_CSS, CHART_HTML, CHART_JS } from "./charts.ts";
 import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
 import { ROLLOUT_TEXT } from "./limits.ts";
@@ -102,6 +103,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 #t-run{min-width:640px}.ox{overflow-x:auto}
 @media(max-width:700px){#t-run{display:block;min-width:0}#t-run tr{display:flex;flex-wrap:wrap;gap:8px 16px;padding:12px 0}#t-run td{display:block;padding:0}#t-run td:first-child,#t-run td.prog,#t-run td[colspan]{width:100%;min-width:0}#t-run tr.sub{padding-top:0}#t-run tr:not(:has(+tr.sub)):not(:last-child){border-bottom:1px solid var(--border-1)}#t-run tr td{border-bottom:0}}
 .narrow{max-width:900px}
+${CHART_CSS}
 @media (max-width:1340px){header,nav,main{padding-left:24px;padding-right:24px}}
 @media (max-width:700px){header,nav,main{padding-left:16px;padding-right:16px}header{flex-wrap:wrap}.stamp{text-align:left}nav{overflow-x:auto}}
 </style></head>
@@ -185,6 +187,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
     <div class="tile"><div class="l">Rückfragen je Aufgabe</div><div class="v" id="f-q">–</div><div class="s">weniger = Specs klarer</div></div>
     <div class="tile"><div class="l">Kosten je Merge</div><div class="v" id="f-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Zählt erst Aufgaben, die nach dem Update gemergt wurden.</p></div>
+  ${CHART_HTML}
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
   <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
   <div class="card" id="c-nightly"><p class="eyebrow">Volle Testreihe</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
@@ -309,6 +312,7 @@ async function loadState(){
     $("#f-pass-s").textContent=f.withAccept?f.firstPass+" von "+f.withAccept:"";
     $("#f-q").textContent=f.questionsPerTask!=null?String(f.questionsPerTask).replace(".",","):"–";
     $("#f-cost").textContent=f.costPerMerge!=null?f.costPerMerge.toFixed(2).replace(".",",")+" $":"–";
+    renderHistory(s.history);
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
@@ -339,6 +343,7 @@ async function loadState(){
   }catch(e){$("#stamp").textContent="Keine Verbindung: "+e.message;}
 }
 
+${CHART_JS}
 // ---------- Betrieb und Team ----------
 const AROLES=[["check","Prüfung","Rückfrage bei unklarer Spec, Fehlschlag","trifft Annahmen und schreibt sie ins Issue"],
   ["design","Design","Design-Review (Label design-ok), Fehlschlag","hält nur an, wenn die Spec „Design-Freigabe: ja“ verlangt"],
