@@ -149,6 +149,8 @@ test("Konflikt im Code: Agent bekommt nur diese Aufgabe, danach kurze Abnahme", 
   w.stage = "accepting";
   await w.tick();
   assert.match(readFileSync(join(w.job, "prompt.md"), "utf8"), /Kurze Abnahme[\s\S]*aaaaaaa1/);
+  const handed = JSON.parse(readFileSync(join(w.job, "verify.json"), "utf8"));
+  assert.deepEqual([handed.sha, handed.ok, handed.results], [HEAD, true, [{ name: "test", exit: 0, station: "build" }]], "Ergebnis des Baus liegt der Abnahme vor");
   w.file("status.json", { status: "review", pr: "u5" }); w.file("verify.json", green(HEAD)); w.file("claude.jsonl", { type: "result", result: "ok" });
   await w.finish("new", "accept");
   assert.deepEqual(w.state(), { acceptedSha: HEAD, merges: 1 });

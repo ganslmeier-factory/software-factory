@@ -6,7 +6,8 @@
 #   factory-verify            (im Repo-Ordner aufrufen, ohne uncommittete Änderungen)
 #   factory-verify --alles    (auch Checks wiederholen, die auf diesem Commit schon grün waren)
 #
-# Auf demselben Commit laufen nur Checks, die noch nicht grün sind. FACTORY_VERIFY_RETRY=1 (setzt die Factory, wenn sie
+# Auf demselben Commit laufen nur Checks, die noch nicht grün sind. Für die Abnahme legt der Runner dazu das Ergebnis des Baus
+# als verify.json bereit. FACTORY_VERIFY_RETRY=1 (setzt die Factory, wenn sie
 # selbst prüft): Ein roter Check läuft sofort ein zweites Mal. Hilft das, steht es in verify.md.
 set -uo pipefail
 
@@ -50,6 +51,8 @@ while IFS=$'\t' read -r NAME CMD; do
   if jq -e --arg n "$NAME" --arg c "$CMD" 'any(.[]; .name == $n and .cmd == $c and .exit == 0)' <<<"$OLD" >/dev/null; then
     echo "▶ $NAME: auf ${SHA:0:7} schon bestanden"
     ENTRY=$(jq -c --arg n "$NAME" 'map(select(.name == $n))[0]' <<<"$OLD")
+    # In der Abnahme stammt das Ergebnis aus dem Bau: Vom Protokoll gibt es dann nur das Ende
+    [ -f "$LOG" ] || jq -r '.tail // ""' <<<"$ENTRY" > "$LOG"
   else
     TRIES=0
     while :; do
@@ -68,7 +71,9 @@ while IFS=$'\t' read -r NAME CMD; do
   fi
   RESULTS=$(jq -c --argjson e "$ENTRY" '. + [$e]' <<<"$RESULTS")
   CODE=$(jq -r .exit <<<"$ENTRY"); TRIES=$(jq -r '.attempts // 1' <<<"$ENTRY")
-  if [ "$CODE" -eq 0 ]; then ICON="✅"; [ "$TRIES" -gt 1 ] && ICON="✅ erst im zweiten Anlauf"; else ICON="❌ Exit $CODE"; FAILED=1; fi
+  if [ "$CODE" -eq 0 ]; then ICON="✅"; [ "$TRIES" -gt 1 ] && ICON="✅ erst im zweiten Anlauf"
+    [ "$(jq -r '.station // ""' <<<"$ENTRY")" = build ] && ICON+=" (aus dem Bau, gleicher Commit)"
+  else ICON="❌ Exit $CODE"; FAILED=1; fi
   MD+="| $NAME | \`${CMD//%/%%}\` | $ICON |\n"
   save false
 done <<< "$CHECKS"
