@@ -4,7 +4,7 @@ import { MAX_RUNS_PER_DAY } from "./automation.ts";
 import { CHART_CSS, CHART_HTML, CHART_JS } from "./charts.ts";
 import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
-import { ROLLOUT_TEXT } from "./limits.ts";
+import { ROLLOUT_AT, ROLLOUT_TEXT } from "./limits.ts";
 import { HEAD_NAME, TEAM } from "./team.ts";
 import { BLOCK } from "./tree.ts";
 
@@ -148,7 +148,7 @@ ${CHART_CSS}
     <p class="hint">Neues Projekt anbinden: <span class="mono">sudo ./scripts/add-repo.sh &lt;owner/repo&gt;</span> auf dem Server.</p></div>
   <div class="card"><h2>Was die Factory von selbst regelt</h2>
     <p><b>Claude-Kontingent leer:</b> Sie pausiert, bis es wieder da ist, und macht dann weiter.</p>
-    <p><b>Neue Version der Factory:</b> Sie startet nichts Neues, lässt Laufendes fertig werden und spielt dann ein.</p>
+    <p><b>Neue Version der Factory:</b> Sie sammelt neue Versionen und spielt sie einmal am Tag ein. Erst ab der eingestellten Uhrzeit startet sie nichts Neues, lässt Laufendes fertig werden und spielt ein. Sofort geht es auf dem Server mit <code>sudo factory-rollout</code>.</p>
     <p><b>${LEAD_NAME} meldet sich nicht:</b> Nach sechs Stunden ohne Einsatzplan siehst du das unter „Du bist dran“. Freigegebenes läuft weiter.</p>
     <p style="margin-bottom:0"><b>Fest, nicht abschaltbar:</b> Specs gibst du frei oder ${LEAD_NAME}, nie die Factory selbst. Sie deployt nie und hat keinen Zugriff auf Vault oder Produktion.</p></div>
   <details class="fold card"><summary><h2 style="margin:0">Im Einzelnen</h2><span class="muted">Freigaben je Phase, Zeitlimit, Speicher</span></summary>
@@ -162,6 +162,7 @@ ${CHART_CSS}
       <div><label class="f" for="f-mem">Speicher pro Lauf</label><input type="text" id="f-mem" placeholder="3g"></div>
       <div><label class="f" for="f-poll">Abfrage-Intervall (Sekunden)</label><input type="number" id="f-poll" min="15" max="600"></div>
       <div><label class="f" for="f-rework">Rückgaben aus der Abnahme</label><input type="number" id="f-rework" min="0" max="5"><p class="hint">Danach entscheidest du.</p></div>
+      <div><label class="f" for="f-rollout">Updates der Factory einspielen ab</label><input type="time" id="f-rollout" required><p class="hint">Einmal am Tag, deutsche Zeit.</p></div>
     </div></details>
   <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
 </div></section>
@@ -279,8 +280,8 @@ function mergeToggle(repo,nums,auto,allowed){const opt=(v,t)=>'<label><input typ
 const money=(n)=>(n||0).toFixed(0)+" $";
 function render(){const s=STATE,p=project();if(!p)return;const a=s.automation,n=a.night||{};
   $("#proj").innerHTML=s.projects.length>1?s.projects.map((x)=>'<button type="button" data-project="'+esc(x.repo)+'" aria-pressed="'+(x===p)+'">'+esc(x.repo.split("/")[1])+(x.turns.length?" · "+x.turns.length:"")+'</button>').join(""):"";
-  const hold=a.paused?"Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.":n.blocked?n.blocked+".":"";
-  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);$(b).classList.toggle("news",!a.paused&&n.blocked===${JSON.stringify(ROLLOUT_TEXT)});}
+  const hold=a.paused?"Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.":n.blocked?n.blocked+".":s.rolloutNext?s.rolloutNext+".":"";
+  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);$(b).classList.toggle("news",!a.paused&&(n.blocked===${JSON.stringify(ROLLOUT_TEXT)}||!n.blocked&&!!s.rolloutNext));}
   const d=p.dispatch,name=esc(s.leadName);
   $("#lead-at").innerHTML=d?'<a href="'+esc(d.url)+'" target="_blank" rel="noopener">Einsatzplan</a> von '+esc(clock(d.updatedAt))+' Uhr':"";
   const next=p.next.length?'<dt>Nächste Plätze</dt><dd>'+p.next.map((i)=>'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.step||"#"+i.number)+'</a>').join(", ")+'</dd>':"";
@@ -336,7 +337,7 @@ async function loadState(){
         +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("")||'<tr><td class="empty" colspan="4">Noch kein Lauf erfasst. Den Befehl nennt das Projekt in <span class="mono">.factory/setup.json</span> unter <span class="mono">suite</span>.</td></tr>';
     $("#u-runs").textContent="Zuletzt "+(n.runs||0)+(n.running?", dazu "+n.running+" laufend":"");$("#u-cost").textContent="Zuletzt "+money(n.costUsd)+", rechnerisch";
     const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
-    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
+    $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Updates der Factory",s.access.rolloutAt],["Letztes Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     render();
     const age=s.lastTickAt?Math.round((Date.now()-Date.parse(s.lastTickAt))/1000):null;
     $("#stamp").innerHTML='Plätze <b>'+s.slots.used+' von '+s.slots.total+'</b> · 24 Stunden: <b>'+(n.runs||0)+' Läufe, '+money(n.costUsd)+'</b><br>'+(s.lastError?'<span class="warn">Letzter Durchlauf mit Fehler</span> · ':'')+(age==null?"Runner startet …":"Stand vor "+(age<90?age+" s":Math.round(age/60)+" min"));
@@ -381,7 +382,7 @@ async function loadConfig(){
     return '<tr><td><strong style="color:var(--fg1)">'+n+'</strong></td><td class="muted">'+stop+'</td><td><span class="tg" data-role="'+k+'"><label><input type="radio" name="ar-'+k+'" value="auto"'+(v==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="ar-'+k+'" value="approve"'+(v==="approve"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">'+auto+'</span></td></tr>';}).join("");
   $("#t-repos").innerHTML=(CFG.repos||[]).map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.split("/")[1])+'</strong><div class="muted mono">'+esc(r)+'</div></td><td><label><input type="checkbox" data-lead="'+esc(r)+'"'+(has(A.leadRepos,r)?" checked":"")+'> ${LEAD_NAME} darf entscheiden</label><br><label><input type="checkbox" data-mdef="'+esc(r)+'"'+(has(A.mergeRepos,r)?" checked":"")+'> Automerge als Vorgabe</label></td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
   $("#a-merge").checked=A.merge==="auto";$("#a-runs").value=A.maxRunsPerDay;$("#a-cost").value=A.maxCostPerDay;syncAuto();
-  $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#u-mem").textContent=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;
+  $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#u-mem").textContent=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;$("#f-rollout").value=CFG.rolloutAt??${JSON.stringify(ROLLOUT_AT)};
 }
 async function save(body,msg,btn){
   btn.disabled=true;msg.className="msg";msg.textContent="Speichere …";
@@ -405,7 +406,7 @@ $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode
   const automation={mode,merge:$("#a-merge").checked?"auto":"approve",maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value,
     leadRepos:[...document.querySelectorAll("[data-lead]:checked")].map((c)=>c.dataset.lead),mergeRepos:[...document.querySelectorAll("[data-mdef]:checked")].map((c)=>c.dataset.mdef)};
   if(mode==="individual"){automation.roles={};for(const [k] of AROLES)automation.roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";}
-  save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value},$("#m-auto"),ev.currentTarget);});
+  save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value},$("#m-auto"),ev.currentTarget);});
 $("#a-stop").addEventListener("click",(ev)=>save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);

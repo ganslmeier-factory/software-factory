@@ -21,6 +21,7 @@
   "designGate": "spec",
   "workflow": "kiro",
   "pollSeconds": 60,
+  "rolloutAt": "07:00",
   "jobTimeoutMinutes": 90,
   "containerMemory": "3g",
   "allowedUsers": [],

@@ -25,5 +25,8 @@ if [ -d "$UNITS" ]; then
 fi
 
 ./scripts/build-image.sh
+# Der neue Stand ist da: Nichts wartet mehr darauf, auch wenn der automatische Rollout gerade gesammelt oder angehalten hat
+DATA="${FACTORY_DATA_DIR:-/var/lib/software-factory}"
+rm -f "$DATA/rollout-next.json" "$DATA/rollout-pending"
 systemctl restart software-factory
 echo "Factory aktualisiert: $(git log -1 --format=%s)"

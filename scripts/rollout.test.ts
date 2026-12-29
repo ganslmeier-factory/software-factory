@@ -21,7 +21,8 @@ esac`);
   stub("systemctl", `echo "systemctl $*" >> "${dir}/log"`);
   stub("git", `echo "git $*" >> "${dir}/log"; [ "$1" = log ] && echo "Letzter Commit"; exit 0`);
   mkdirSync(join(dir, "units"));
-  const e = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FACTORY_BIN_DIR: dir, FACTORY_SYSTEMD_DIR: join(dir, "units"), FAIL_BUILD: "", FAIL_CURL: "", ...env };
+  for (const f of ["rollout-next.json", "rollout-pending"]) writeFileSync(join(dir, f), "{}");
+  const e = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FACTORY_BIN_DIR: dir, FACTORY_SYSTEMD_DIR: join(dir, "units"), FACTORY_DATA_DIR: dir, FAIL_BUILD: "", FAIL_CURL: "", ...env };
   execFileSync(join(root, "scripts/rollout.sh"), ["--install"], { env: e });
   assert.ok(!existsSync(join(dir, "log")), "--install darf nichts bauen");
   const r = spawnSync(join(dir, "factory-rollout"), { env: e, encoding: "utf8" });
@@ -36,6 +37,7 @@ test("Rollout: holt den Stand, baut mit neuester Claude-Code-Version, startet de
   assert.match(r.log, /--build-arg CODEX_VERSION=2\.1\.360 /);
   assert.match(r.log, /systemctl restart software-factory/);
   assert.match(r.stdout, /2\.1\.347 → 2\.1\.360/);
+  for (const f of ["rollout-next.json", "rollout-pending"]) assert.ok(!existsSync(join(r.dir, f)), `${f}: nichts wartet mehr`);
   // Timer für den automatischen Rollout, mit dem echten Pfad der Factory
   assert.match(r.log, /systemctl enable --now --quiet software-factory-autorollout\.timer/);
   assert.match(readFileSync(join(r.dir, "units", "software-factory-autorollout.service"), "utf8"), new RegExp(`ExecStart=${root}/scripts/auto-rollout\\.sh`));

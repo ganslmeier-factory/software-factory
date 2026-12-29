@@ -42,6 +42,8 @@ export type Config = {
   containerMemory: string;
   /** Wie oft die Abnahme zurück in die Entwicklung geben darf. Danach entscheidet der Mensch. */
   maxReworks: number;
+  /** Uhrzeit (deutsche Zeit), ab der scripts/auto-rollout.sh neue Stände der Factory einspielt. Vorgabe 07:00 */
+  rolloutAt?: string;
   /** GitHub-Nutzer, deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
   allowedUsers?: string[];
   project?: { owner: string; number: number };

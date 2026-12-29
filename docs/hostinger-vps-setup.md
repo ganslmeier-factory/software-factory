@@ -250,7 +250,7 @@ factory-improve
 
 Ein Agent schaut sich Metriken, Rückfragen, Abnahme-Befunde und deine Änderungswünsche an. Findet er ein Muster mit mindestens zwei Belegen, öffnet er einen Pull Request in **deiner Kopie** des Factory-Repos (`factoryRepo` in der Konfiguration). Sonst legt er ein Issue mit der Auswertung an. Sinnvoll wird das ab etwa 20 Läufen.
 
-Hast du einen Verbesserungs-PR gemergt, spielt der Server die neue Version von selbst ein, sobald kein Job läuft (automatischer Rollout, siehe README). Sofort geht es so:
+Hast du einen Verbesserungs-PR gemergt, spielt der Server die neue Version von selbst ein, einmal am Tag ab 7 Uhr deutscher Zeit (automatischer Rollout, siehe README). Sofort geht es so:
 
 ```bash
 factory-rollout
