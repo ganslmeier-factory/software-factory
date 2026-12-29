@@ -115,6 +115,27 @@ test("Abnahme: Das Prüfergebnis liegt vor dem Prüfer bereit, ein Ausreißer wi
   assert.equal(w.calls().length, 2, "der Prüfer wiederholt nichts Grünes");
 });
 
+test("Abnahme: Grünes aus dem Bau läuft auf demselben Commit nicht noch einmal", () => {
+  const checks = { lint: CALL("lint", "true"), test: CALL("test", "true") };
+  const seed = (sha: string, cmd = checks.test) => JSON.stringify({ sha, ok: true, results: [["lint", checks.lint], ["test", cmd]].map(([name, cmd]) => ({ name, cmd, exit: 0, tail: "12 passed", attempts: 1, station: "build" })) });
+  const accept = (json: (own: string) => string, before?: (w: ReturnType<typeof setup>) => void) => {
+    const w = setup(checks); writeFileSync(w.at("work/verify.json"), json(w.own)); before?.(w);
+    const r = w.run({ PHASE: "accept" });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.equal(w.json("verify.json").ok, true); assert.equal(w.json("verify.json").sha, w.remote());
+    return w;
+  };
+  const same = accept((own) => seed(own));
+  assert.deepEqual(same.calls(), []);
+  assert.match(same.read("work/verify.md"), /test[^\n]*✅ \(aus dem Bau, gleicher Commit\)/);
+  assert.match(same.read("work/verify-logs/test.log"), /12 passed/);
+  const pushed = accept((own) => seed(own), (w) => w.commit("factory/7", { "a.txt": "noch neuer\n" }));
+  assert.deepEqual(pushed.calls(), ["lint", "test"], "neuer Commit: alles neu");
+  assert.ok(!pushed.read("work/verify.md").includes("aus dem Bau"));
+  assert.deepEqual(accept((own) => seed(own, "anderer Befehl")).calls(), ["test"], "anderer Befehl: nur dieser Check neu");
+  assert.deepEqual(accept(() => "kaputt").calls(), ["lint", "test"]);
+});
+
 test("Konflikt nur in PLAN.md: ohne Agent gelöst, geprüft und gepusht", () => {
   const w = setup({ test: CALL("test", "true") });
   const main = w.commit("main", { "PLAN.md": PLAN.replace("- [ ] M1 Erstes #7\n- [ ] M2 Zweites", "- [ ] M1 Erstes, genauer #7\n- [~] M2 Zweites #8"), "b.txt": "anders\n" });

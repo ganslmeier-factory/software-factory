@@ -134,7 +134,8 @@ run_agent() {
   set -e
 }
 
-# Abnahme: Das Ergebnis der Checks liegt schon bereit, wenn der Prüfer anfängt
+# Abnahme: Das Ergebnis der Checks liegt schon bereit, wenn der Prüfer anfängt. Was im Bau auf demselben Commit grün war
+# (verify.json vom Runner), läuft nicht noch einmal.
 if [ "$PHASE" = accept ]; then verify || true; fi
 
 run_agent "$WORK/prompt.md"

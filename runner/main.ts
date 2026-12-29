@@ -619,6 +619,11 @@ function hashPath(hash: Hash, root: string, rel: string) {
 }
 
 const stationFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, repo, n).replace(/\.json$/, ".station");
+/**
+ * Grüne Pflicht-Checks des Baus für die Abnahme. Liegt beim Runner, weil die Abnahme mit leerem Ordner beginnt.
+ * factory-verify übernimmt daraus nur, was auf genau demselben Commit mit demselben Befehl bestanden hat. Alles andere läuft neu.
+ */
+const verifiedFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, repo, n).replace(/\.json$/, ".verify");
 
 /**
  * Arbeitsordner für einen Lauf. Jede Station beginnt leer und holt das Repo frisch von GitHub, damit keine der nächsten etwas
@@ -657,6 +662,10 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const dir = stationDir(cfg, repo, issue.number, phase, mode);
   // verify.json bleibt, wo die Station weitermacht: Auf demselben Commit laufen grüne Checks nicht noch einmal
   for (const f of ["status.json", "built.json", "waiting.json"]) rmSync(join(dir, f), { force: true });
+  if (phase === "accept") {
+    const v = readJobFile(verifiedFile(cfg, repo, issue.number), 200_000);
+    if (v) writeJobFile(join(dir, "verify.json"), v);
+  }
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
 
   if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
@@ -932,6 +941,11 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   }
   if (!problem && c.phase === "build" && status.status === "accepting")
     problem = await checkBuild(c.repo, c.issue, dir, status.pr, cfg.designPhase !== false ? designSha : undefined);
+  if (!problem && c.phase === "build" && status.status === "accepting") {
+    const v = readJobJson(join(dir, "verify.json"));
+    mkdirSync(join(cfg.dataDir, "state"), { recursive: true });
+    writeFileSync(verifiedFile(cfg, c.repo, c.issue), JSON.stringify({ ...v, results: v.results.map((r: any) => ({ ...r, station: "build" })) }));
+  }
   const ended = !problem;
   let acceptedSha: string | undefined;
   if (ended && c.phase === "accept" && status.status === "review" && !status.unresolved) {
@@ -1315,6 +1329,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
       rmSync(stationFile(cfg, repo, issue.number), { force: true });
+      rmSync(verifiedFile(cfg, repo, issue.number), { force: true });
       setAutoMergeJobs(cfg.dataDir, repo, [issue.number], null);
       log("job:done", { repo, issue: issue.number });
       // Für die Kennzahlen (Durchlaufzeit, Kosten je Merge): keine Station, nur der Zeitpunkt des Merges
