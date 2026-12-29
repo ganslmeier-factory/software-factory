@@ -2,7 +2,7 @@
 // Ausführen: node --test runner/entrypoint.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,7 +52,7 @@ ${agent}
 echo '{"type":"result","result":"Runde '$N'","session_id":"s","num_turns":2,"duration_ms":10,"total_cost_usd":'$N'}'\n`);
   writeFileSync(at("factory/playbook.md"), "Playbook"); writeFileSync(at("work/prompt.md"), "Auftrag");
   const read = (f: string) => (existsSync(at(f)) ? readFileSync(at(f), "utf8") : "");
-  return { at, git, commit, own, read,
+  return { at, git, commit, own, read, env,
     run: (extra: Record<string, string> = {}) => spawnSync("bash", [join(IMAGE, "entrypoint.sh")], { env: { ...env, ...extra }, encoding: "utf8" }),
     json: (f: string) => JSON.parse(read("work/" + f)),
     remote: (ref = "factory/7") => git(at("origin.git"), "rev-parse", ref),
@@ -134,6 +134,63 @@ test("Abnahme: Grünes aus dem Bau läuft auf demselben Commit nicht noch einmal
   assert.ok(!pushed.read("work/verify.md").includes("aus dem Bau"));
   assert.deepEqual(accept((own) => seed(own, "anderer Befehl")).calls(), ["test"], "anderer Befehl: nur dieser Check neu");
   assert.deepEqual(accept(() => "kaputt").calls(), ["lint", "test"]);
+});
+
+/** Ein Check, der sich wie pytest verhält: schreibt lastfailed und die Zusammenfassung. $ROOT/args hält fest, was an Optionen ankam. */
+const pytest = (summary: string, failed = '{"tests/a.py::test_x[1%]":true,"tests/b.py::test_y":true}') =>
+  `echo "$PYTEST_ADDOPTS" >> "$ROOT/args"; if [ -e "$ROOT/zweiter" ]; then echo "2 passed in 0.1s"; else touch "$ROOT/zweiter"; mkdir -p .pytest_cache/v/cache; ` +
+  `[ -z '${failed}' ] || echo '${failed}' > .pytest_cache/v/cache/lastfailed; for Z in ${summary.split("\n").map((z) => `'${z}'`).join(" ")}; do echo "$Z"; done; exit 1; fi`;
+
+test("Roter pytest-Check: Der zweite Anlauf wiederholt nur die roten Tests und nennt sie", () => {
+  const w = setup({ test: pytest("=== 2 failed, 3000 passed in 12.3s ===") });
+  w.commit("factory/7", { ".gitignore": ".pytest_cache/\n" });
+  assert.equal(w.run({ PHASE: "accept" }).status, 0);
+  assert.equal(w.read("args"), "\n--lf\n");
+  assert.deepEqual(w.json("verify.json").results[0].retried, ["tests/a.py::test_x[1%]", "tests/b.py::test_y"]);
+  assert.match(w.read("work/verify.md"), /✅ erst im zweiten Anlauf \(nur rote Tests wiederholt: 2\)[\s\S]*Zuerst rot[\s\S]*- `tests\/a\.py::test_x\[1%\]`\n- `tests\/b\.py::test_y`/);
+});
+
+test("Roter Check: Ist unklar, ob nur einzelne Tests rot sind, läuft alles noch einmal", () => {
+  for (const [why, check] of Object.entries({
+    "abgebrochen": pytest("!!!! stopping after 1 failures !!!!\n=== 1 failed in 1.0s ==="),
+    "keine Zusammenfassung": pytest("Timeout"),
+    "zwei Läufe": pytest("1 failed in 1.0s\n3 passed in 1.0s"),
+    "nichts gemerkt": pytest("1 failed in 1.0s", ""),
+    "leer": pytest("1 failed in 1.0s", "{}"),
+  })) {
+    const w = setup({ test: check });
+    w.commit("factory/7", { ".gitignore": ".pytest_cache/\n" });
+    w.run({ PHASE: "accept" });
+    assert.equal(w.read("args"), "\n\n", why);
+    assert.equal(w.json("verify.json").results[0].retried, undefined, why);
+  }
+  const old = setup({ alt: `mkdir -p .pytest_cache/v/cache; echo '{"alt":true}' > .pytest_cache/v/cache/lastfailed`, test: pytest("1 failed in 1.0s", "") });
+  old.commit("factory/7", { ".gitignore": ".pytest_cache/\n" });
+  old.run({ PHASE: "accept" });
+  assert.equal(old.read("args"), "\n\n", "Liste eines anderen Checks");
+});
+
+test("Testsperre: Zwei Jobs testen nacheinander, Hintergrundprozesse behalten sie nicht, Grünes braucht sie nicht", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-lock-")), lock = join(dir, "lock"), log = join(dir, "log");
+  writeFileSync(lock, ""); writeFileSync(log, "");
+  const job = (name: string) => {
+    const w = setup({ test: `echo ${name}+ >> ${log}; (sleep 30 >/dev/null 2>&1 &); sleep 1.5; echo ${name}- >> ${log}` });
+    // macOS hat kein flock: gleicher Aufruf über Python
+    if (spawnSync("sh", ["-c", "command -v flock"]).status !== 0) writeFileSync(w.at("bin/flock"),
+      "#!/usr/bin/env python3\nimport fcntl, sys\ntry: fcntl.flock(9, fcntl.LOCK_EX | (fcntl.LOCK_NB if sys.argv[1] == '-n' else 0))\nexcept BlockingIOError: sys.exit(1)\n", { mode: 0o755 });
+    return w;
+  };
+  const start = (w: ReturnType<typeof setup>) => new Promise<number | null>((done) => {
+    const p = spawn("bash", [join(IMAGE, "entrypoint.sh")], { env: { ...w.env, PHASE: "accept", FACTORY_CHECK_LOCK: lock }, stdio: "ignore" });
+    p.on("close", done);
+  });
+  const a = job("a"), b = job("b"), t = Date.now();
+  assert.deepEqual(await Promise.all([start(a), start(b)]), [0, 0]);
+  assert.ok(Date.now() - t < 20_000, "der Hintergrundprozess hält die Sperre nicht");
+  assert.match(readFileSync(log, "utf8"), /^(a\+\na-\nb\+\nb-|b\+\nb-\na\+\na-)\n$/);
+  const waited = [a, b].filter((w) => w.read("work/queue.json"));
+  assert.equal(waited.length, 1, "nur der zweite hat gewartet");
+  assert.ok(waited[0].json("queue.json").seconds >= 1 && waited[0].json("queue.json").since === undefined);
 });
 
 test("Konflikt nur in PLAN.md: ohne Agent gelöst, geprüft und gepusht", () => {

@@ -9,6 +9,10 @@
 # Auf demselben Commit laufen nur Checks, die noch nicht grün sind. Für die Abnahme legt der Runner dazu das Ergebnis des Baus
 # als verify.json bereit. FACTORY_VERIFY_RETRY=1 (setzt die Factory, wenn sie
 # selbst prüft): Ein roter Check läuft sofort ein zweites Mal. Hilft das, steht es in verify.md.
+# Sind bei pytest nur einzelne Tests durchgefallen, wiederholt der zweite Anlauf nur diese (--lf), sonst den ganzen Check.
+#
+# Testsperre: Von allen Jobs auf dem Server führt immer nur einer Checks aus, die anderen warten. Die Wartezeit steht in
+# queue.json, der Runner rechnet sie nicht auf das Zeitlimit an. Endet der Prozess, ist die Sperre von selbst frei.
 set -uo pipefail
 
 WORKDIR="${FACTORY_WORK:-/work}"
@@ -45,6 +49,30 @@ save() {
 }
 save false
 
+LOCK="${FACTORY_CHECK_LOCK:-/run/factory/checks.lock}"; LOCKED=false
+lock() {
+  $LOCKED && return; LOCKED=true
+  { [ -r "$LOCK" ] && command -v flock >/dev/null; } || return 0
+  exec 9<"$LOCK"
+  flock -n 9 && return
+  local Q START; START=$(date +%s)
+  Q=$(jq -r '.seconds // 0' "$WORKDIR/queue.json" 2>/dev/null); Q=${Q:-0}
+  echo "Ein anderer Job testet gerade, warte auf die Testsperre"
+  jq -n --argjson s "$Q" --argjson since "$START" '{seconds:$s, since:$since}' > "$WORKDIR/queue.json"
+  flock 9 || echo "Testsperre nicht verfügbar, prüfe ohne sie"
+  jq -n --argjson s $((Q + $(date +%s) - START)) '{seconds:$s}' > "$WORKDIR/queue.json"
+}
+
+# Namen der roten Tests als JSON-Liste, wenn eine Wiederholung nur dieser Tests genügt, sonst nichts. Bedingungen: genau ein
+# pytest-Lauf, bis zum Ende gelaufen (kein Abbruch, kein -x), und die Liste stammt aus diesem Anlauf (vorher gelöscht).
+LASTFAILED=.pytest_cache/v/cache/lastfailed
+red_tests() {
+  [ "$1" -eq 1 ] && [ -f "$LASTFAILED" ] || return 0
+  [ "$(grep -cE '[0-9]+ (passed|failed|errors?|skipped|deselected).* in [0-9.]+s' "$2")" = 1 ] || return 0
+  grep -qE '^!{3,} ' "$2" && return 0
+  jq -c 'select(type == "object") | keys | select(length > 0)' "$LASTFAILED" 2>/dev/null
+}
+
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
   LOG="$WORKDIR/verify-logs/$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_').log"
@@ -54,24 +82,30 @@ while IFS=$'\t' read -r NAME CMD; do
     # In der Abnahme stammt das Ergebnis aus dem Bau: Vom Protokoll gibt es dann nur das Ende
     [ -f "$LOG" ] || jq -r '.tail // ""' <<<"$ENTRY" > "$LOG"
   else
-    TRIES=0
+    lock
+    TRIES=0; RED=""; OPTS="${PYTEST_ADDOPTS:-}"
+    rm -f "$LASTFAILED"
     while :; do
       TRIES=$((TRIES + 1))
       echo "▶ $NAME: $CMD"
-      bash -lc "$CMD" </dev/null >"$LOG" 2>&1; CODE=$?
+      # 9<&-: Was ein Check im Hintergrund zurücklässt, darf die Sperre nicht behalten
+      PYTEST_ADDOPTS="$OPTS" bash -lc "$CMD" </dev/null >"$LOG" 2>&1 9<&-; CODE=$?
       [ $CODE -eq 0 ] && { echo "  ✓ bestanden"; break; }
       echo "  ✗ fehlgeschlagen (Exit $CODE)"
       { [ "${FACTORY_VERIFY_RETRY:-0}" = 1 ] && [ $TRIES -lt 2 ]; } || break
       cp "$LOG" "$LOG.1"
-      echo "  Zweiter Anlauf"
+      RED=$(red_tests $CODE "$LOG")
+      if [ -n "$RED" ]; then OPTS="${OPTS:+$OPTS }--lf"; echo "  Zweiter Anlauf, nur rote Tests: $(jq length <<<"$RED")"; else echo "  Zweiter Anlauf"; fi
     done
     TAIL=$(tail -n 25 "$LOG" | tail -c 4000 | iconv -c -f UTF-8 -t UTF-8)
     [ $CODE -eq 0 ] || printf "%s\n" "$TAIL"
-    ENTRY=$(jq -cn --arg n "$NAME" --arg c "$CMD" --argjson e $CODE --arg t "$TAIL" --argjson a $TRIES '{name:$n, cmd:$c, exit:$e, tail:$t, attempts:$a}')
+    ENTRY=$(jq -cn --arg n "$NAME" --arg c "$CMD" --argjson e $CODE --arg t "$TAIL" --argjson a $TRIES --argjson r "${RED:-null}" \
+      '{name:$n, cmd:$c, exit:$e, tail:$t, attempts:$a} + (if $r then {retried:$r} else {} end)')
   fi
   RESULTS=$(jq -c --argjson e "$ENTRY" '. + [$e]' <<<"$RESULTS")
   CODE=$(jq -r .exit <<<"$ENTRY"); TRIES=$(jq -r '.attempts // 1' <<<"$ENTRY")
   if [ "$CODE" -eq 0 ]; then ICON="✅"; [ "$TRIES" -gt 1 ] && ICON="✅ erst im zweiten Anlauf"
+    RED=$(jq -r '.retried // [] | length' <<<"$ENTRY"); [ "$RED" -gt 0 ] && ICON+=" (nur rote Tests wiederholt: $RED)"
     [ "$(jq -r '.station // ""' <<<"$ENTRY")" = build ] && ICON+=" (aus dem Bau, gleicher Commit)"
   else ICON="❌ Exit $CODE"; FAILED=1; fi
   MD+="| $NAME | \`${CMD//%/%%}\` | $ICON |\n"
@@ -79,6 +113,9 @@ while IFS=$'\t' read -r NAME CMD; do
 done <<< "$CHECKS"
 
 [ $FAILED -eq 0 ] && save true
+# Welche Tests erst einzeln bestanden haben, sieht so auch die Abnahme
+RETRIED=$(jq -r '[.[] | select(.exit == 0) | .retried // [] | .[]] | (.[:20][] | "- `" + gsub("[`\n]"; "") + "`"), (if length > 20 then "- und \(length - 20) weitere" else empty end)' <<<"$RESULTS")
+[ -z "$RETRIED" ] || MD+="\nZuerst rot, bei der Wiederholung grün:\n\n$(sed 's/\\/\\\\/g; s/%/%%/g' <<<"$RETRIED")\n"
 printf "**Checks auf Commit \`%s\`**\n\n$MD" "${SHA:0:7}" > "$WORKDIR/verify.md"
 echo; [ $FAILED -eq 0 ] && echo "Alle Checks bestanden auf ${SHA:0:7}." || echo "Mindestens ein Check ist fehlgeschlagen. Vollständige Ausgaben: $WORKDIR/verify-logs/"
 exit $FAILED

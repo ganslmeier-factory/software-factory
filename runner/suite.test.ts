@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consoleState, setFactoryLogin, tick } from "./main.ts";
+import { suiteLate, consoleState, setFactoryLogin, tick } from "./main.ts";
 import { nightlyView } from "./console.ts";
 import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteGate, suiteSummary, writeSuite, type SuiteState } from "./suite.ts";
 
@@ -87,6 +87,13 @@ test("Runner: Testreihe läuft vor der Abnahme, ohne Zugangsdaten, ein Fehler wi
     assert.deepEqual([jobs(), suites().length], [0, 1], "zuerst die Testreihe");
     assert.ok(!suites()[0].includes("-e"), "keine Zugangsdaten im Container");
     assert.match(suites()[0].at(-1)!, /pytest -m lang/);
+    assert.ok(suites()[0].includes(join(dir, "locks", "checks.lock") + ":/run/factory/checks.lock:ro"), "Testsperre, nur lesbar");
+    assert.match(suites()[0].at(-1)!, /flock 9[\s\S]*touch \/state\/started[\s\S]*9<&-/);
+    assert.deepEqual([80, 100, 271].map((m) => suiteLate(cfg, "o/r", 0, m * 60_000)), [false, false, true], "wartet noch auf die Sperre");
+    const started = join(dir, "suites", "sf-suite-o-r", "state", "started");
+    writeFileSync(started, ""); utimesSync(started, 6000, 6000); // Sperre nach 100 Minuten bekommen
+    assert.deepEqual([189, 191].map((m) => suiteLate(cfg, "o/r", 0, m * 60_000)), [false, true]);
+    rmSync(started);
     await go();
     assert.deepEqual([jobs(), suites().length, consoleState.suites], [0, 0, 1], "läuft noch, belegt einen Platz");
 
