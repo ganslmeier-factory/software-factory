@@ -1,10 +1,11 @@
 // Software Factory – Pausen im Dauerbetrieb
 // 1. Claude-Kontingent leer: kein Fehlschlag. Die Aufgabe behält ihren Stand, neue Claude-Läufe warten, bis es zurückgesetzt ist.
 //    Läufe mit OpenAI-Modellen gehen weiter. Gemerkt in <dataDir>/claude-limit.json.
-// 2. Neue Version der Factory: scripts/auto-rollout.sh legt <dataDir>/rollout-pending an. Solange die Datei frisch ist,
+// 2. Neue Version der Factory: Einmal am Tag, ab rolloutAt (deutsche Zeit), wird eingespielt, was auf main wartet. Bis dahin läuft alles
+//    weiter, <dataDir>/rollout-next.json nennt den Zeitpunkt. Dann: scripts/auto-rollout.sh legt <dataDir>/rollout-pending an. Solange die Datei frisch ist,
 //    startet nichts Neues, Laufendes wird fertig, danach spielt das Skript ein.
 
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type ClaudeLimit = { until: string; reason: string };
@@ -59,3 +60,18 @@ export function rolloutPending(dataDir: string, now = Date.now()): boolean {
   try { return now - statSync(join(dataDir, "rollout-pending")).mtimeMs < ROLLOUT_FRESH_MS; } catch { return false; }
 }
 export const ROLLOUT_TEXT = "Neue Version der Factory: Laufendes wird fertig, dann wird sie eingespielt";
+
+export const ROLLOUT_AT = "07:00";
+export const validTime = (t: unknown): t is string => typeof t === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(t);
+const day = (ms: number) => new Date(ms).toLocaleDateString("sv-SE", { timeZone: "Europe/Berlin" });
+
+/** Wartet ein neuer Stand auf die nächste Einspielzeit? Satz für die Konsole, sonst "". Ist die Zeit vorbei, übernimmt der Timer binnen Minuten. */
+export function nextRollout(dataDir: string, now = Date.now()): string {
+  let next: number;
+  try { next = Date.parse(JSON.parse(readFileSync(join(dataDir, "rollout-next.json"), "utf8")).next); } catch { return ""; }
+  if (!(next > now)) return "";
+  return `Neue Version der Factory ist da, eingespielt wird ${day(next) === day(now) ? "heute" : "morgen"} ab ${berlin(new Date(next).toISOString())} Uhr. Bis dahin läuft alles normal weiter`;
+}
+
+/** Schalter wie in scripts/auto-rollout.sh */
+export const autoRolloutOff = () => existsSync(process.env.FACTORY_AUTOROLLOUT_OFF ?? "/etc/software-factory/no-auto-rollout");

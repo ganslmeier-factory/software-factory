@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ROLLOUT_FRESH_MS, claudeLimit, limitFor, readLimits, rolloutPending, writeLimit } from "./limits.ts";
+import { ROLLOUT_FRESH_MS, claudeLimit, limitFor, nextRollout, readLimits, rolloutPending, writeLimit } from "./limits.ts";
 
 const now = Date.UTC(2026, 11, 27, 12);
 const ev = (info: object) => JSON.stringify({ type: "rate_limit_event", rate_limit_info: info });
@@ -45,4 +45,15 @@ test("Rollout: nur eine frische Datei hält Neues an", () => {
   const old = new Date(Date.now() - ROLLOUT_FRESH_MS - 1000);
   utimesSync(f, old, old);
   assert.equal(rolloutPending(dir), false);
+});
+
+test("Rollout: Konsole nennt die nächste Einspielzeit in deutscher Zeit", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-rn-")), now = Date.parse("2026-12-29T16:00:00Z");
+  assert.equal(nextRollout(dir, now), "");
+  writeFileSync(join(dir, "rollout-next.json"), JSON.stringify({ next: "2026-12-30T06:00:00Z", count: 2 }));
+  assert.match(nextRollout(dir, now), /morgen ab 07:00 Uhr/);
+  assert.match(nextRollout(dir, Date.parse("2026-12-29T23:30:00Z")), /heute ab 07:00 Uhr/);
+  assert.equal(nextRollout(dir, Date.parse("2026-12-30T06:01:00Z")), "", "vorbei: dann gilt rollout-pending");
+  writeFileSync(join(dir, "rollout-next.json"), "{");
+  assert.equal(nextRollout(dir, now), "");
 });

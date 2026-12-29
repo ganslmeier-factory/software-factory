@@ -15,6 +15,7 @@ import { FAMILIES, FAMILY_LABEL, configWarnings, keySpendThisMonth, openaiOf, pa
 import { ICON_32, ICON_180 } from "./icon.ts";
 import { PLAN_FILE, progress } from "./plan.ts";
 import { estimateProgress, jobTasks, phaseDurations } from "./progress.ts";
+import { ROLLOUT_AT, autoRolloutOff, nextRollout, validTime } from "./limits.ts";
 import { AUTO_ROLES, MAX_RUNS_PER_DAY, automationOf, listed } from "./automation.ts";
 import { autoMergeJobs, setAutoMergeJobs } from "./automerge.ts";
 import { STUCK, nextUp, stageName, treeView, yourTurn, type Job } from "./planview.ts";
@@ -63,7 +64,7 @@ const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v 
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
   const next = structuredClone(current);
   const errors: string[] = [];
-  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "automation", "leads"]);
+  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "rolloutAt", "automation", "leads"]);
   for (const k of Object.keys(update)) if (!known.has(k)) errors.push(`Feld ${k} kann hier nicht geändert werden`);
 
   if ("model" in update) {
@@ -143,6 +144,9 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         next.leads[repo] = { provider: "claude", ...(chatUrl ? { chatUrl } : {}) };
       }
     }
+  }
+  if ("rolloutAt" in update) {
+    if (validTime(update.rolloutAt)) next.rolloutAt = update.rolloutAt; else errors.push("Updates der Factory: Uhrzeit wie 07:00");
   }
   if ("containerMemory" in update) {
     if (typeof update.containerMemory === "string" && /^\d{1,3}(m|g)$/.test(update.containerMemory)) next.containerMemory = update.containerMemory;
@@ -412,6 +416,7 @@ async function state(cfg: Config) {
     repos: cfg.repos,
     automation: { ...a, night: consoleState.night },
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
+    rolloutNext: nextRollout(cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
     stats: weekStats(metrics), flow: flowStats(metrics), history: history(metrics),
     access: {
@@ -420,6 +425,7 @@ async function state(cfg: Config) {
       preview: cfg.preview ? "an" : "aus",
       activity: cfg.console?.activityToken ? "an" : "aus",
       openai: openaiAccess(cfg, metrics),
+      rolloutAt: autoRolloutOff() ? "ausgeschaltet" : `täglich ab ${validTime(cfg.rolloutAt) ? cfg.rolloutAt : ROLLOUT_AT} Uhr`,
       rollout: autoRolloutText(cfg.dataDir),
     },
   };

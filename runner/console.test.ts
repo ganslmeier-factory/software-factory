@@ -312,3 +312,8 @@ test("Auto-Rollout: Zeile in Zugänge", async () => {
   writeFileSync(join(d, "autorollout.json"), JSON.stringify({ at: "2026-12-27T20:00:00Z", result: "failed", message: "Neuer Stand startete nicht" }));
   assert.match(autoRolloutText(d), /^zurückgesprungen, .*startete nicht/);
 });
+
+test("Einspielzeit der Factory: nur gültige Uhrzeiten", () => {
+  assert.equal(applyConfigUpdate({ ...base }, { rolloutAt: "05:30" }).config.rolloutAt, "05:30");
+  for (const bad of ["7", "24:00", "07:60", "", null, 7]) assert.equal(applyConfigUpdate({ ...base }, { rolloutAt: bad }).errors.length, 1, String(bad));
+});

@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 # Automatischer Rollout, alle 10 Minuten per systemd-Timer (deploy/software-factory-autorollout.timer).
-# Gibt es auf main einen neuen Stand, spielt dieses Skript ihn ein wie factory-rollout. Läuft gerade noch ein Job, legt es
-# <dataDir>/rollout-pending an: Der Runner startet dann nichts Neues, und ein späterer Aufruf spielt ein, sobald alles fertig ist.
+# Neue Stände auf main sammelt es und spielt sie einmal am Tag ein, ab der Uhrzeit rolloutAt aus der Konfiguration (deutsche Zeit,
+# Vorgabe 07:00). Bis dahin läuft die Factory normal weiter, <dataDir>/rollout-next.json sagt der Konsole, wann es so weit ist.
+# Dann spielt es ein wie factory-rollout. Läuft gerade noch ein Job, legt es <dataDir>/rollout-pending an: Der Runner startet dann nichts Neues, und ein späterer Aufruf spielt ein, sobald alles fertig ist.
 # Danach prüft es, ob der Runner wieder startet. Klappt das nicht, springt es auf den vorigen Stand zurück und
 # versucht denselben Stand nicht noch einmal. Ergebnis: <dataDir>/autorollout.json, angezeigt in der Konsole unter Zugänge.
 #
 # Ausschalten: sudo touch /etc/software-factory/no-auto-rollout   (wieder an: Datei löschen)
-# Von Hand bleibt sudo factory-rollout wie bisher.
+# Von Hand geht es jederzeit sofort: sudo factory-rollout
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
 OFF="${FACTORY_AUTOROLLOUT_OFF:-/etc/software-factory/no-auto-rollout}"
 STATE="${FACTORY_DATA_DIR:-/var/lib/software-factory}/autorollout.json"
 PENDING="$(dirname "$STATE")/rollout-pending"
+NEXT="$(dirname "$STATE")/rollout-next.json"
+CONFIG="${FACTORY_CONFIG:-/etc/software-factory/config.json}"
 WAIT="${FACTORY_SELFTEST_SECONDS:-120}"
 SERVICE=software-factory
 
-# Nur wer auf laufende Jobs wartet, lässt die Datei stehen
+# Nur wer auf laufende Jobs wartet, lässt rollout-pending stehen, nur wer auf die Uhrzeit wartet, rollout-next.json
 WAITING=
-trap '[ -n "$WAITING" ] || rm -f "$PENDING"' EXIT
+COLLECTING=
+trap '[ -n "$WAITING" ] || rm -f "$PENDING"; [ -n "$COLLECTING" ] || rm -f "$NEXT" "$NEXT.new"' EXIT
 [ -e "$OFF" ] && exit 0
 git fetch --quiet origin main 2>/dev/null || exit 0
 OLD=$(git rev-parse HEAD)
@@ -40,6 +44,31 @@ save() { # result message [bad]
 # Von Hand eingespielte Änderungen auf dem Server nie überschreiben
 if ! git diff --quiet HEAD; then save skipped "Lokale Änderungen in $(pwd), automatischer Rollout ausgesetzt"; exit 0; fi
 if ! git merge-base --is-ancestor HEAD origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
+
+# Fällig ist ein Stand, der schon vor der letzten Einspielzeit auf main war. Was danach kommt, wartet auf die nächste.
+# Die Zeitzone steht als Regel da, damit sie auch ohne tzdata stimmt; der Server selbst läuft in UTC.
+berlin() { TZ='CET-1CEST,M3.5.0,M10.5.0/3' date "$@"; }
+AT=$(jq -r '.rolloutAt // empty' "$CONFIG" 2>/dev/null || true)
+[[ "$AT" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || AT=07:00
+# Fällt die Uhrzeit in die Stunde, die es bei der Umstellung auf Sommerzeit nicht gibt, gilt 03:00
+slot() { berlin -d "$1 $AT" +%s 2>/dev/null || berlin -d "$1 03:00" +%s; }
+NOW="${FACTORY_NOW:-$(date +%s)}"
+TODAY=$(berlin -d "@$NOW" +%F)
+LAST=$(slot "$TODAY"); COMING=$(slot "$(date -u -d "$TODAY + 1 day" +%F)")
+if [ "$NOW" -lt "$LAST" ]; then COMING=$LAST; LAST=$(slot "$(date -u -d "$TODAY - 1 day" +%F)"); fi
+# Nach einem gescheiterten Stand zählt nur, was danach dazukam: Auch die Korrektur wartet auf die nächste Einspielzeit
+BASE="$OLD"
+[ -n "$BAD" ] && git merge-base --is-ancestor "$BAD" origin/main 2>/dev/null && git merge-base --is-ancestor "$OLD" "$BAD" 2>/dev/null && BASE="$BAD"
+# Zeitpunkt der Merges auf main, nicht der einzelnen Commits in den Pull Requests
+MERGES=$(git log --first-parent --format=%ct "$BASE..origin/main")
+if [ "$(sort -n <<< "$MERGES" | head -n 1)" -ge "$LAST" ]; then
+  COLLECTING=1
+  mkdir -p "$(dirname "$NEXT")"
+  jq -n --arg next "$(date -u -d "@$COMING" +%FT%TZ)" --arg to "$NEW" --argjson count "$(wc -l <<< "$MERGES")" '{next:$next, to:$to, count:$count}' > "$NEXT.new" \
+    && mv "$NEXT.new" "$NEXT"
+  exit 0
+fi
+
 # Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station noch Verbesserungs-Lauf noch volle Testreihe
 mkdir -p "$(dirname "$PENDING")" && touch "$PENDING"
 if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)$(docker ps -q --filter label=sf.suite=1)" ]; then WAITING=1; exit 0; fi
