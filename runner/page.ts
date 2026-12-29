@@ -3,6 +3,7 @@
 import { MAX_RUNS_PER_DAY } from "./automation.ts";
 import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
+import { ROLLOUT_TEXT } from "./limits.ts";
 import { HEAD_NAME, TEAM } from "./team.ts";
 import { BLOCK } from "./tree.ts";
 
@@ -72,6 +73,7 @@ ul.tasks li.done{color:var(--fg2)}ul.tasks li.now{color:var(--fg1);font-weight:6
 .tg.off{opacity:.6}.tg.off label{cursor:default}
 .btn.stop{background:none;color:var(--signal);border-color:var(--signal)}.btn.stop.on{background:var(--signal);color:#fff}
 .banner{border:1px solid var(--signal);color:var(--signal);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:16px;font-weight:600}.banner.info{border-color:var(--border-2);color:var(--fg1)}.banner:empty{display:none}
+.banner.news::before{content:"News";display:inline-block;margin-right:10px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--cyber-gelb);color:#0A1949;font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;vertical-align:1px}
 .stamp{font-size:13px;color:var(--fg3);text-align:right}.stamp b{color:var(--fg1)}
 header h1{font-size:28px}header{align-items:center}
 .top{display:flex;flex-wrap:wrap;gap:16px;margin-bottom:24px}.top .card{margin:0;flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:12px}.top .card:first-child{flex:999 1 480px}
@@ -275,7 +277,7 @@ const money=(n)=>(n||0).toFixed(0)+" $";
 function render(){const s=STATE,p=project();if(!p)return;const a=s.automation,n=a.night||{};
   $("#proj").innerHTML=s.projects.length>1?s.projects.map((x)=>'<button type="button" data-project="'+esc(x.repo)+'" aria-pressed="'+(x===p)+'">'+esc(x.repo.split("/")[1])+(x.turns.length?" · "+x.turns.length:"")+'</button>').join(""):"";
   const hold=a.paused?"Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.":n.blocked?n.blocked+".":"";
-  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);}
+  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);$(b).classList.toggle("news",!a.paused&&n.blocked===${JSON.stringify(ROLLOUT_TEXT)});}
   const d=p.dispatch,name=esc(s.leadName);
   $("#lead-at").innerHTML=d?'<a href="'+esc(d.url)+'" target="_blank" rel="noopener">Einsatzplan</a> von '+esc(clock(d.updatedAt))+' Uhr':"";
   const next=p.next.length?'<dt>Nächste Plätze</dt><dd>'+p.next.map((i)=>'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.step||"#"+i.number)+'</a>').join(", ")+'</dd>':"";
