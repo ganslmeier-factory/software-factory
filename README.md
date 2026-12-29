@@ -76,7 +76,7 @@ Die ausführliche Schritt-für-Schritt-Anleitung (inkl. Server bei Hostinger): [
 
 ## Messen und verbessern
 
-Jeder Lauf wird mit Dauer, Schritten und Ergebnis in `/var/lib/software-factory/metrics.jsonl` festgehalten.
+Jeder Lauf wird mit Dauer, Schritten, Tokens und Ergebnis in `/var/lib/software-factory/metrics.jsonl` festgehalten.
 
 **Fortschritt in der Konsole.** „Läuft gerade“ zeigt je Issue Prozent, Restzeit und einen Balken über Prüfung → Design → Umsetzung → Abnahme. Die Abschnitte sind so breit wie die übliche Dauer der Phase (Median der letzten 30 Läufe aus `metrics.jsonl`). In der Umsetzung zählen die abgehakten Aufgaben der `tasks.md`, die der Agent bearbeitet (aufklappbar unter „Aufgaben“); in den anderen Phasen die Laufzeit im Vergleich zur üblichen Dauer, höchstens 90 %. Eine Restzeit in Minuten gibt es erst ab 5 beendeten Läufen der Phase oder sobald eine Aufgabe abgehakt ist. Läuft eine Phase 1,5-mal so lang wie üblich, steht dort „länger als üblich“.
 
@@ -186,7 +186,7 @@ Die Konsole bietet Opus 5.6 (`claude-opus-5-6`), Fable 5.2 (`claude-fable-5-2`),
 
 **Automatischer Rollout.** Alle 10 Minuten sieht ein systemd-Timer (`software-factory-autorollout.timer`, eingerichtet von `factory-rollout`) nach, ob `main` einen neuen Stand hat. Läuft gerade noch etwas, startet die Factory nichts Neues (`rollout-pending` im Datenordner), lässt Laufendes fertig werden und spielt den Stand dann ein wie `factory-rollout`. Meldet sich der Runner danach nicht innerhalb von 2 Minuten mit `runner:started`, springt er auf den vorigen Stand zurück und versucht diesen Stand nicht noch einmal; ein neuerer Stand oder `factory-rollout` von Hand geht wieder. Lokale Änderungen auf dem Server überschreibt er nie. Ergebnis in der Konsole unter Zugänge, Zeile „Auto-Rollout“, und in `journalctl -u software-factory-autorollout`. Ausschalten: `sudo touch /etc/software-factory/no-auto-rollout`.
 
-**Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Reiter: *Plan* (Einsatzplan, „Du bist dran“, Abarbeitungsbaum, laufende Jobs), *Betrieb* (Grenzen, Automerge, Projekte, Not-Aus), *Team* (Projektleiter, Namen und Modell je Phase), *Zahlen* und *Zugänge*. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
+**Konsole.** Weboberfläche im Heimnetz unter `http://<server>:8088` (Login `factory`), aktiv sobald `console.password` gesetzt ist. Reiter: *Plan* (Einsatzplan, „Du bist dran“, Abarbeitungsbaum, laufende Jobs), *Betrieb* (Grenzen, Automerge, Projekte, Not-Aus), *Team* (Projektleiter, Namen, Modell und ungefährer Tokenverbrauch im Monat je Phase), *Zahlen* und *Zugänge*. Sie schreibt nur `config.json` (mit Sicherung, die letzten 10 bleiben); der Runner liest die Datei bei jedem Durchlauf neu. Passwörter und Tokens zeigt sie nie an.
 
 ```json
 "console": { "port": 8088, "password": "<langes Passwort>" }

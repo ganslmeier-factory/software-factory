@@ -44,7 +44,7 @@ eingestellte OpenAI-Modell.
 
 ## Was der Runner speichert
 
-- `metrics.jsonl`: zusätzlich `agent: "codex"`, `auth: "plus" | "key"`, `tokens`, die aufgelöste Version als `model`.
+- `metrics.jsonl`: zusätzlich `agent: "codex"`, `auth: "plus" | "key"`, die aufgelöste Version als `model`.
   Läufe über Plus kosten 0 $. Status `agent-switch` = auf einen anderen Weg umgestellt.
 - `openai/state.json`: Pause für Plus, abgelehnte Versionen, letzte Pflege. `openai/catalog.json`: Modellkatalog.
 - Im Job: `codex.jsonl` (Rohausgabe), `claude.jsonl` (übersetzt, daraus lesen Konsole und Fortschritt).

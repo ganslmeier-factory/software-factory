@@ -24,6 +24,7 @@ import { stepBuilt, stepKey } from "./picks.ts";
 import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
 import { TEAM } from "./team.ts";
+import { monthlyTokens } from "./usage.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
@@ -562,6 +563,7 @@ function handle(path: string) {
     if (req.method === "GET" && url.pathname === "/api/config") {
       const raw = JSON.parse(readFileSync(path, "utf8"));
       return json({ config: publicConfig(raw), roles: ROLES, choices: MODEL_CHOICES, openai: OPENAI_CHOICES, aliases: MODEL_ALIASES,
+        usage: monthlyTokens(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? ""),
         effective: Object.fromEntries(ROLES.map((r) => [r.key, modelFor(cfg, r.key)])),
         // Was beim nächsten Start tatsächlich läuft: aufgelöste OpenAI-Version, Plus oder Schlüssel, Rückfall auf Claude
         resolved: Object.fromEntries(ROLES.map((r) => [r.key, pickAgent(cfg, r.key)])) });
