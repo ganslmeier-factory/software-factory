@@ -45,7 +45,7 @@ a{color:var(--fg1);text-underline-offset:3px}
 .bar{height:3px;background:var(--bg-sunken);overflow:hidden;border-radius:2px}.bar i{display:block;height:100%;background:var(--cyber-gelb)}
 label.f{display:block;font-size:13px;font-weight:600;color:var(--fg1);margin-bottom:4px}
 .hint{font-size:13px;color:var(--fg3);margin:4px 0 0}
-select,input[type=text],input[type=number]{font:inherit;color:var(--fg1);background:var(--bg);border:1px solid var(--border-2);border-radius:var(--radius-md);padding:8px 10px;min-width:160px}
+select,input[type=text],input[type=number],input[type=time]{font:inherit;color:var(--fg1);background:var(--bg);border:1px solid var(--border-2);border-radius:var(--radius-md);padding:8px 10px;min-width:160px}
 select:focus,input:focus,button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:24px}
 .btn{font:inherit;font-weight:600;border-radius:var(--radius-md);padding:10px 20px;cursor:pointer;border:1px solid var(--accent);background:var(--accent);color:var(--accent-fg);transition:transform .08s ease-out,background .15s ease-out}
