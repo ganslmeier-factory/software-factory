@@ -235,6 +235,9 @@ test("Ergebniszeile: eine Runde bleibt wie sie ist, getrennte Sitzungen werden a
   assert.equal(mergeResults(l({ total_cost_usd: 1 })), null);
   const m = mergeResults([l({ session_id: "a", total_cost_usd: 1 }), l({ session_id: "a", total_cost_usd: 3 }), l({ session_id: "b", total_cost_usd: 2, is_error: true })].join("\n"))!;
   assert.deepEqual([m.total_cost_usd, m.num_turns, m.usage.output_tokens, m.is_error], [5, 3, 30, true]);
+  const u = (n: number) => ({ modelUsage: { opus: { inputTokens: n, costUSD: n } } });
+  const t = mergeResults([l({ session_id: "a", ...u(1) }), l({ session_id: "a", ...u(3) }), l({ session_id: "b", ...u(2) }), l({ session_id: "b", modelUsage: {} })].join("\n"))!;
+  assert.deepEqual(t.modelUsage, { opus: { inputTokens: 5, costUSD: 5 } }, "je Sitzung der letzte Stand, wie bei den Kosten");
 });
 
 /** Fachwissen: Rollenprofil, MCP-Server und Projektregeln. Der Agent codex schreibt auf, was er bekommt. */

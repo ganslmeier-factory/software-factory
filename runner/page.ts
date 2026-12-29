@@ -166,7 +166,7 @@ aside.side h3{margin:0;font-size:18px;line-height:1.25;color:var(--fg1)}aside.si
 <section id="team" hidden><div class="narrow">
   <div class="card"><h2>${LEAD_NAME}, Projektleiter</h2><p style="margin-top:-8px">Je Projekt wählbar. Name, Regeln und Befugnisse gelten für jeden Anbieter gleich.</p><div id="t-leads"></div></div>
   <div class="card"><h2>${HEAD_NAME}, Leiter der Software Factory</h2><p style="margin-top:-8px">Jedes Teammitglied übernimmt eine Phase und behält seinen Namen, auch mit einem anderen Modell. Du kannst Anbieter mischen, zum Beispiel für eine unabhängige Prüfung.</p>
-    <div id="t-roles"></div>
+    <div id="t-roles"></div><p class="hint" id="u-tokens" style="margin:0 0 12px"></p>
     <div class="rl"><div><label for="f-model"><strong>Standardmodell</strong><br><span class="muted">Für jede Phase ohne eigenes Modell</span></label></div><div><select id="f-model"></select></div></div>
     <div class="rl"><div><label for="f-gate"><strong>Halt nach dem Design</strong><br><span class="muted">Weiter geht es mit dem Label design-ok</span></label></div><div><select id="f-gate"><option value="spec">Wie in requirements.md</option><option value="always">Immer anhalten</option><option value="never">Nie anhalten</option></select></div></div>
     <div class="rl"><div><label for="f-dphase"><strong>Design als eigener Lauf</strong></label></div><div><select id="f-dphase"><option value="true">Ja</option><option value="false">Nein, mit der Umsetzung zusammen</option></select></div></div>
@@ -347,6 +347,10 @@ const AROLES=[["check","Prüfung","Rückfrage bei unklarer Spec, Fehlschlag","tr
 let CFG=null,CHOICES=[],ALIASES=[],OPENAI=[];
 const has=(list,r)=>(list||[]).some((x)=>x.toLowerCase()===r.toLowerCase());
 function modelName(v){return (CHOICES.concat(ALIASES,OPENAI).find((m)=>m.value===v)||{label:v}).label;}
+function tokenText(n){const [v,u]=n>=9.95e8?[n/1e9,"Mrd."]:n>=1e5?[n/1e6,"Mio."]:[n/1e3,"Tsd."];return "ca. "+v.toLocaleString("de-DE",{maximumFractionDigits:v<9.95?1:0})+" "+u+" Token";}
+function usageText(u){return u&&u.tokens?"<b>"+tokenText(u.tokens)+"</b> im Monat":u&&u.runs?"Tokenverbrauch noch nicht gemessen":"Noch kein Lauf erfasst";}
+function usageNote(u){const p=Object.values(u.phases),sum=p.reduce((a,x)=>a+(x.tokens||0),0);if(!sum)return "";
+  return "Tokenverbrauch: "+(p.some((x)=>x.runs&&!x.tokens)?"bisher gemessen ":"zusammen ")+tokenText(sum)+" im Monat. "+(u.days<30?"Hochgerechnet aus erst "+u.days+(u.days===1?" Tag":" Tagen"):"Schnitt der letzten "+u.days+" Tage")+" auf 30 Tage, einschließlich wiederholt gelesenem Zwischenspeicher (Cache)."+(u.estimated?" Ältere Claude-Läufe sind aus ihren Kosten geschätzt.":"");}
 function modelSelect(id,value,allowDefault){
   const opt=(m)=>'<option value="'+esc(m.value)+'"'+(m.value===value?" selected":"")+'>'+esc(m.label)+'</option>';
   const opts=(allowDefault?['<option value="">Standard</option>']:[]).concat(['<optgroup label="Claude">'+CHOICES.concat(ALIASES.filter((m)=>m.value===value)).map(opt).join("")+'</optgroup>'],
@@ -359,8 +363,9 @@ function resolvedName(r,v){if(!r||r.agent!=="codex")return modelName(r?r.model:v
 function readModel(sel){if(sel.value!=="__custom")return sel.value;const v=prompt("Modellname",sel.dataset.custom||"");return v===null?null:v.trim();}
 async function loadConfig(){
   const d=await api("/api/config");CFG=d.config;CHOICES=d.choices;ALIASES=d.aliases;OPENAI=d.openai||[];
-  $("#t-roles").innerHTML=d.roles.map((r)=>{const res=d.resolved&&d.resolved[r.key];return '<div class="rl"><div><label for="r-'+r.key+'"><strong>'+esc(r.person)+'</strong> · '+esc(r.name)+'<br><span class="muted">'+esc(r.what)+'</span></label></div><div>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)
+  $("#t-roles").innerHTML=d.roles.map((r)=>{const res=d.resolved&&d.resolved[r.key];return '<div class="rl"><div><label for="r-'+r.key+'"><strong>'+esc(r.person)+'</strong> · '+esc(r.name)+'<br><span class="muted">'+esc(r.what)+'</span></label><div class="hint">'+usageText(d.usage.phases[r.key])+'</div></div><div>'+modelSelect("r-"+r.key,(CFG.models||{})[r.key]||"",true)
     +'<div class="hint" title="'+esc(d.effective[r.key])+'">Läuft mit '+esc(resolvedName(res,d.effective[r.key]))+(res&&res.note?". "+esc(res.note):"")+'</div></div></div>';}).join("");
+  $("#u-tokens").textContent=usageNote(d.usage);
   $("#t-leads").innerHTML=(CFG.repos||[]).map((r,i)=>{const l=(CFG.leads||{})[r]||{};return '<div class="rl"><div><label for="ld-'+i+'"><strong>'+esc(r.split("/")[1])+'</strong><br><span class="muted">Plant, klärt Rückfragen, ist dein Ansprechpartner</span></label></div><div><select id="ld-'+i+'"><option>Claude</option><option disabled>ChatGPT (noch nicht eingerichtet)</option></select>'
     +'<input type="text" inputmode="url" data-chat="'+esc(r)+'" aria-label="Link zum Chat für '+esc(r)+'" placeholder="Link zum Chat, https://claude.ai/…" value="'+esc(l.chatUrl||"")+'" style="margin-top:8px"></div></div>';}).join("");
   $("#f-model").outerHTML=modelSelect("f-model",CFG.model||"opus",false);

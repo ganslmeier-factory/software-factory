@@ -14,6 +14,7 @@ import {
   AUTO_PROMPT, AUTO_RETRIES, autoFor, automationOf, budgetLeft, listed, mergeAllowed, usageSince, type Automation, type AutoRole,
 } from "./automation.ts";
 import { CONFLICT_REASON, autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
+import { claudeTokens } from "./usage.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
 import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
@@ -994,7 +995,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     ...(waitedMinutes(dir) > 0 ? { checkSeconds: Math.round(waitedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}),
     ...(queuedMinutes(dir) > 0 ? { queueSeconds: Math.round(queuedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}), // in checkSeconds enthalten
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
-    ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : {}), ...fallbackMark,
+    ...(codex ? { agent: "codex", auth: c.auth, tokens: result.usage ?? null } : { tokens: claudeTokens(result) }), ...fallbackMark,
   }) + "\n");
 
   if (safetyRetry) {
@@ -1180,6 +1181,18 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 // Auslöser: `factory-improve` (legt eine Anforderungs-Datei an) oder automatisch alle improve.everyDays Tage.
 // Belegt einen Agent-Platz wie jeder andere Lauf.
 
+/** Zeile für metrics.jsonl. Ohne Issue und auto, damit Aufgaben-Kennzahlen und Tagesgrenzen unberührt bleiben. */
+export function improveMetric(cfg: Config, stream: string, now = new Date()) {
+  let result: any = {};
+  try { result = JSON.parse(stream.trim().split("\n").pop() ?? ""); } catch {}
+  const ok = result.type === "result";
+  return {
+    t: now.toISOString(), repo: cfg.factoryRepo, phase: "improve", status: ok && !result.is_error ? "done" : "failed",
+    seconds: ok && result.duration_ms ? Math.round(result.duration_ms / 1000) : null, turns: result.num_turns ?? null,
+    costUsd: result.total_cost_usd ?? null, model: pickAgent(cfg, "improve").model, auto: false, tokens: claudeTokens(result),
+  };
+}
+
 async function improveRunning(cfg: Config): Promise<boolean> {
   const lines = (await docker(["ps", "-a", "--filter", "label=sf.improve=1", "--format", "{{.Names}}|{{.State}}|{{.RunningFor}}"])).trim().split("\n").filter(Boolean);
   let running = false;
@@ -1193,6 +1206,8 @@ async function improveRunning(cfg: Config): Promise<boolean> {
     }
     const out = await docker(["logs", "--tail", "5", name]).catch(() => "");
     log("improve:finished", { container: name, tail: redact(out.trim().slice(-600)) });
+    try { appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify(improveMetric(cfg, readJobFile(join(cfg.dataDir, "improve-work", "claude.jsonl"), 500_000) ?? "")) + "\n"); }
+    catch (e) { log("metrics:error", { error: String(e) }); }
     await docker(["rm", "-f", name]).catch(() => {});
   }
   return running;
