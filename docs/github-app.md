@@ -9,6 +9,7 @@ Ohne App arbeiten Factory, Stationen und du unter demselben GitHub-Login. Mit Ap
 | Design | schreiben | schreiben | lesen |
 | Abnahme | lesen | schreiben | schreiben |
 | Vorschau | lesen | – | – |
+| Firmenhandbuch (nur Runner, geht in keinen Container) | lesen | – | – |
 
 Dateien unter `.github/workflows/` kann keine Station ändern. Jeder Token gilt nur für das eine Repo und höchstens eine Stunde, bei längeren Läufen erneuert ihn der Runner. Der private Schlüssel verlässt den Server nicht.
 
@@ -22,7 +23,7 @@ Bei jedem Schritt steht, wo er läuft: **GitHub** (Browser), **eigener Rechner**
    [App anlegen](https://github.com/organizations/ganslmeier-factory/settings/apps/new?name=ganslmeier-factory-runner&url=https%3A%2F%2Fgithub.com%2Fganslmeier-factory%2Fsoftware-factory&public=false&webhook_active=false&contents=write&issues=write&pull_requests=write&deployments=read&checks=read&statuses=read)
    Prüfe vorher: Webhook aus, *Only on this account*. Rechte: Contents, Issues und Pull requests *Read and write*, Checks, Commit statuses und Deployments *Read-only*.
 2. **GitHub: Schlüssel erzeugen.** Auf der Seite der App *Generate a private key*. Der Browser lädt eine `.pem`-Datei herunter. Notiere dir oben die *Client ID*.
-3. **GitHub: App installieren.** Links *Install App*, `ganslmeier-factory` wählen, *Only select repositories*: jedes Repo der Organisation, das in der Konsole als Projekt steht, dazu `software-factory` für den Verbesserungs-Lauf und `factory` für dessen Anfragen an O'Brien und Scotty.
+3. **GitHub: App installieren.** Links *Install App*, `ganslmeier-factory` wählen, *Only select repositories*: jedes Repo der Organisation, das in der Konsole als Projekt steht, dazu `software-factory` für den Verbesserungs-Lauf und `factory` für dessen Anfragen an O'Brien und Scotty. Ist `handbookRepo` eingestellt, gehört auch dieses Repo dazu.
 4. **Eigener Rechner: Schlüssel kopieren.** Den Namen der Datei zeigt der erste Befehl:
    ```bash
    ls -lt ~/Downloads/*.pem

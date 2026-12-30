@@ -24,6 +24,7 @@ import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, sui
 import { history } from "./history.ts";
 import { improveDue, inboxRepo, parseRequests, readInbox, reportsDir, saveReport, sendRequests, type ImproveConfig } from "./improve.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
+import { HANDBOOK_MOUNT, companyPrompt, languageOf, syncHandbook, validHandbookRepo } from "./handbook.ts";
 import {
   CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
   openaiOf, plusLoginExists, priceFor, readCatalog, readState, takeBackLogin, writeState, type AgentChoice, type OpenAIConfig,
@@ -51,6 +52,10 @@ export type Config = {
   project?: { owner: string; number: number };
   /** Factory-Repo, in dem der Verbesserungs-Lauf Vorschläge als Pull Request öffnet */
   factoryRepo?: string;
+  /** Repo mit dem Firmenhandbuch. Jede Station bekommt es nur lesbar unter /handbook (siehe handbook.ts). Vorgabe: keins */
+  handbookRepo?: string;
+  /** Sprache, in der die Stationen schreiben: "de" (Vorgabe) oder "en" */
+  language?: string;
   /** Tägliche Auswertung durch Data (zusätzlich zu `factory-improve`), siehe improve.ts. Vorgabe: ab 05:00 */
   improve?: ImproveConfig;
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
@@ -214,6 +219,20 @@ async function githubAccess(cfg: Config, name: string, repo: string, role: Token
   const dir = await jobToken(APP!, cfg.dataDir, name, repo, role, CONTAINER_UID), author = await APP!.gitAuthor(repo);
   return { args: ["-v", `${dir}:/run/gh:ro`, "-e", `FACTORY_GIT_NAME=${author.name}`, "-e", `FACTORY_GIT_EMAIL=${author.email}`,
     ...(role === "accept" ? ["-e", "FACTORY_SHOTS_LATER=1"] : [])], env: {} };
+}
+
+/**
+ * Firmenhandbuch für einen Lauf in `repo`. Nur für private Repos: Eine Station schreibt in ihr Repo, in einem öffentlichen
+ * könnten interne Regeln landen. Lässt sich das nicht klären, läuft sie ohne Handbuch.
+ */
+async function handbookFor(cfg: Config, repo: string): Promise<string | null> {
+  const from = cfg.handbookRepo;
+  if (!from) return null;
+  if (!validHandbookRepo(from)) { log("config:warning", { warning: "handbookRepo muss die Form besitzer/repo haben" }); return null; }
+  const priv = await gh(["api", `repos/${repo}`, "--jq", ".private"]).then((s) => s.trim() === "true").catch(() => false);
+  if (!priv) { log("handbook:skipped", { repo, reason: "Repo ist öffentlich oder nicht lesbar" }); return null; }
+  const read = async (args: string[]) => run(["gh", ...args], asApp(from) ? { env: { GH_TOKEN: await APP!.token(from, "handbook") } } : {});
+  return syncHandbook(read, from, cfg.dataDir, log).catch((e) => { log("handbook:error", { repo: from, error: String(e).slice(0, 300) }); return null; });
 }
 export const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
 
@@ -682,7 +701,9 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     const v = readJobFile(verifiedFile(cfg, repo, issue.number), 200_000);
     if (v) writeJobFile(join(dir, "verify.json"), v);
   }
-  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions));
+  const handbook = mode === "merge" ? null : await handbookFor(cfg, repo); // ohne Agent liest es niemand
+  const company = companyPrompt(phase, languageOf(cfg.language), !!handbook);
+  writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra, !!opts.noQuestions) + (company ? `\n\n${company}\n` : ""));
 
   if ((phase === "check" || phase === "spec") && !issue.comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}claimed`))) {
     await comment(repo, issue.number, "claimed",
@@ -712,7 +733,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     ...access.args, ...agent.args, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
-    "-v", `${dir}:/work`, ...scenarioMount, ...(phase === "build" || phase === "accept" ? lockMount(cfg) : []),
+    "-v", `${dir}:/work`, ...scenarioMount, ...(handbook ? ["-v", `${handbook}:${HANDBOOK_MOUNT}:ro`] : []), ...(phase === "build" || phase === "accept" ? lockMount(cfg) : []),
     await imageFor(cfg, repo, branchFor(issue.number, phase)),
   ], { ...access.env, ...agent.env });
   log("job:started", { repo, issue: issue.number, phase, mode, model: choice.model, agent: choice.agent, auth: choice.auth, container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions });
@@ -1270,7 +1291,7 @@ async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${pickAgent(cfg, "improve").model}`, ...access.args, "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${pickAgent(cfg, "improve").model}`, "-e", `FACTORY_LANGUAGE=${languageOf(cfg.language)}`, ...access.args, "-e", authVar,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
     "-e", `SINCE=${since}`, "-v", `${reports}:/data/berichte:ro`, "--entrypoint", "/factory/improve.sh", cfg.image], access.env);
   log("improve:started", { repo: cfg.factoryRepo });
