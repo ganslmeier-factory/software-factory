@@ -26,6 +26,7 @@ import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
 import { TEAM } from "./team.ts";
 import { history, mergedTasks, parseMetrics } from "./history.ts";
+import { lastReport } from "./improve.ts";
 import { monthlyTokens } from "./usage.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
@@ -36,7 +37,7 @@ export const ROLES: { key: Phase | "improve"; name: string; person: string; what
   { key: "design", name: "Design", person: TEAM.design, what: "Schreibt design.md und tasks.md" },
   { key: "build", name: "Umsetzung", person: TEAM.build, what: "Arbeitet tasks.md ab, schreibt Code und Tests" },
   { key: "accept", name: "Abnahme", person: TEAM.accept, what: "Prüft unabhängig jedes Kriterium" },
-  { key: "improve", name: "Verbesserung", person: TEAM.improve, what: "Schlägt Verbesserungen an der Factory vor" },
+  { key: "improve", name: "Verbesserung", person: TEAM.improve, what: "Wertet täglich die Zahlen aus und schlägt Verbesserungen an der Factory vor" },
 ];
 export const MODEL_CHOICES: { value: string; label: string }[] = [
   { value: "claude-opus-5-6", label: "Opus 5.6" },
@@ -64,7 +65,7 @@ const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v 
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
   const next = structuredClone(current);
   const errors: string[] = [];
-  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "rolloutAt", "automation", "leads"]);
+  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "rolloutAt", "improveAt", "automation", "leads"]);
   for (const k of Object.keys(update)) if (!known.has(k)) errors.push(`Feld ${k} kann hier nicht geändert werden`);
 
   if ("model" in update) {
@@ -147,6 +148,10 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
   }
   if ("rolloutAt" in update) {
     if (validTime(update.rolloutAt)) next.rolloutAt = update.rolloutAt; else errors.push("Updates der Factory: Uhrzeit wie 07:00");
+  }
+  if ("improveAt" in update) {
+    if (update.improveAt === "" || validTime(update.improveAt)) next.improve = { ...(next.improve ?? {}), at: update.improveAt };
+    else errors.push("Tägliche Auswertung: Uhrzeit wie 05:00, leer = aus");
   }
   if ("containerMemory" in update) {
     if (typeof update.containerMemory === "string" && /^\d{1,3}(m|g)$/.test(update.containerMemory)) next.containerMemory = update.containerMemory;
@@ -418,7 +423,7 @@ async function state(cfg: Config) {
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     rolloutNext: nextRollout(cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
-    stats: weekStats(metrics), flow: flowStats(metrics), history: history(metrics),
+    stats: weekStats(metrics), flow: flowStats(metrics), history: history(metrics), report: lastReport(cfg.dataDir),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",

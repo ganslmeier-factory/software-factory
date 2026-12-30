@@ -4,6 +4,7 @@ import { MAX_RUNS_PER_DAY } from "./automation.ts";
 import { CHART_CSS, CHART_HTML, CHART_JS } from "./charts.ts";
 import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
+import { IMPROVE_AT } from "./improve.ts";
 import { ROLLOUT_AT, ROLLOUT_TEXT } from "./limits.ts";
 import { HEAD_NAME, TEAM } from "./team.ts";
 import { BLOCK } from "./tree.ts";
@@ -163,6 +164,7 @@ ${CHART_CSS}
       <div><label class="f" for="f-poll">Abfrage-Intervall (Sekunden)</label><input type="number" id="f-poll" min="15" max="600"></div>
       <div><label class="f" for="f-rework">Rückgaben aus der Abnahme</label><input type="number" id="f-rework" min="0" max="5"><p class="hint">Danach entscheidest du.</p></div>
       <div><label class="f" for="f-rollout">Updates der Factory einspielen ab</label><input type="time" id="f-rollout" required><p class="hint">Einmal am Tag, deutsche Zeit.</p></div>
+      <div><label class="f" for="f-improve">Data wertet die Zahlen aus ab</label><input type="time" id="f-improve"><p class="hint">Einmal am Tag, sobald ein Platz frei ist. Leer = aus.</p></div>
     </div></details>
   <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
 </div></section>
@@ -189,6 +191,8 @@ ${CHART_CSS}
     <div class="tile"><div class="l">Kosten je Merge</div><div class="v" id="f-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
   </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Zählt erst Aufgaben, die nach dem Update gemergt wurden.</p></div>
   ${CHART_HTML}
+  <div class="card" id="c-report" hidden><div class="ph"><h2>Auswertung von Data</h2><span class="hint" id="report-day"></span></div>
+    <div id="report-text" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px"></div></div>
   <div class="card" id="c-act" style="overflow-x:auto"><p class="eyebrow">Außerhalb der Factory</p><table><thead><tr><th>Projekt</th><th>Schritt</th><th>Stand</th><th>Dauer</th></tr></thead><tbody id="t-act"></tbody></table>
   <p class="hint">Rollouts und andere Arbeiten, die sich von anderen Rechnern melden. Beendete bleiben 24 Stunden stehen.</p></div>
   <div class="card" id="c-nightly"><p class="eyebrow">Volle Testreihe</p><table><thead><tr><th>Projekt</th><th>Ergebnis</th><th>Letzter Lauf</th><th>Offene Fehler-Issues</th></tr></thead><tbody id="t-nightly"></tbody></table>
@@ -314,6 +318,8 @@ async function loadState(){
     $("#f-q").textContent=f.questionsPerTask!=null?String(f.questionsPerTask).replace(".",","):"–";
     $("#f-cost").textContent=f.costPerMerge!=null?f.costPerMerge.toFixed(2).replace(".",",")+" $":"–";
     renderHistory(s.history);
+    $("#c-report").hidden=!s.report;
+    if(s.report){$("#report-day").textContent=s.report.day.split("-").reverse().join(".");$("#report-text").textContent=s.report.text;}
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
@@ -382,7 +388,7 @@ async function loadConfig(){
     return '<tr><td><strong style="color:var(--fg1)">'+n+'</strong></td><td class="muted">'+stop+'</td><td><span class="tg" data-role="'+k+'"><label><input type="radio" name="ar-'+k+'" value="auto"'+(v==="auto"?" checked":"")+'>Automatik</label><label><input type="radio" name="ar-'+k+'" value="approve"'+(v==="approve"?" checked":"")+'>Freigabe</label></span> <span class="muted" style="font-size:13px">'+auto+'</span></td></tr>';}).join("");
   $("#t-repos").innerHTML=(CFG.repos||[]).map((r)=>'<tr><td><strong style="color:var(--fg1)">'+esc(r.split("/")[1])+'</strong><div class="muted mono">'+esc(r)+'</div></td><td><label><input type="checkbox" data-lead="'+esc(r)+'"'+(has(A.leadRepos,r)?" checked":"")+'> ${LEAD_NAME} darf entscheiden</label><br><label><input type="checkbox" data-mdef="'+esc(r)+'"'+(has(A.mergeRepos,r)?" checked":"")+'> Automerge als Vorgabe</label></td></tr>').join("")||'<tr><td class="empty">Kein Projekt angebunden.</td></tr>';
   $("#a-merge").checked=A.merge==="auto";$("#a-runs").value=A.maxRunsPerDay;$("#a-cost").value=A.maxCostPerDay;syncAuto();
-  $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#u-mem").textContent=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;$("#f-rollout").value=CFG.rolloutAt??${JSON.stringify(ROLLOUT_AT)};
+  $("#f-par").value=CFG.maxParallel??2;$("#f-timeout").value=CFG.jobTimeoutMinutes??90;$("#f-mem").value=CFG.containerMemory??"3g";$("#u-mem").textContent=CFG.containerMemory??"3g";$("#f-poll").value=CFG.pollSeconds??60;$("#f-rework").value=CFG.maxReworks??2;$("#f-rollout").value=CFG.rolloutAt??${JSON.stringify(ROLLOUT_AT)};$("#f-improve").value=CFG.improve?.at??${JSON.stringify(IMPROVE_AT)};
 }
 async function save(body,msg,btn){
   btn.disabled=true;msg.className="msg";msg.textContent="Speichere …";
@@ -406,7 +412,7 @@ $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode
   const automation={mode,merge:$("#a-merge").checked?"auto":"approve",maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value,
     leadRepos:[...document.querySelectorAll("[data-lead]:checked")].map((c)=>c.dataset.lead),mergeRepos:[...document.querySelectorAll("[data-mdef]:checked")].map((c)=>c.dataset.mdef)};
   if(mode==="individual"){automation.roles={};for(const [k] of AROLES)automation.roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";}
-  save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value},$("#m-auto"),ev.currentTarget);});
+  save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value,improveAt:$("#f-improve").value},$("#m-auto"),ev.currentTarget);});
 $("#a-stop").addEventListener("click",(ev)=>save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
