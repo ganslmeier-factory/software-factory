@@ -242,13 +242,15 @@ factory-stats --seit 2026-11-20        # ab einem Datum, z. B. seit einer Änder
 
 Du siehst unter anderem die Laufzeit pro Aufgabe, wie oft die Prüfung zurückfragt und wie oft die Abnahme beim ersten Mal besteht.
 
-**Verbesserungs-Lauf:** Die Factory kann ihre eigenen Läufe auswerten und konkrete Änderungen an Playbook und Skills vorschlagen:
+**Verbesserungs-Lauf (Data):** Einmal am Tag, ab 05:00 Uhr deutscher Zeit, wertet die Factory ihre neuen Läufe aus und schlägt konkrete Änderungen an Playbook und Skills vor. Der Lauf wartet auf einen freien Platz und entfällt, wenn seit dem letzten Mal nichts gelaufen ist. Uhrzeit ändern oder ausschalten: Konsole, *Betrieb*, *Im Einzelnen*. Sofort anstoßen:
 
 ```bash
 factory-improve
 ```
 
-Ein Agent schaut sich Metriken, Rückfragen, Abnahme-Befunde und deine Änderungswünsche an. Findet er ein Muster mit mindestens zwei Belegen, öffnet er einen Pull Request in **deiner Kopie** des Factory-Repos (`factoryRepo` in der Konfiguration). Sonst legt er ein Issue mit der Auswertung an. Sinnvoll wird das ab etwa 20 Läufen.
+Ein Agent schaut sich Metriken, Rückfragen, Abnahme-Befunde und deine Änderungswünsche an. Findet er ein Muster mit mindestens zwei Belegen, öffnet er einen Pull Request in **deiner Kopie** des Factory-Repos (`factoryRepo` in der Konfiguration). Den Tagesbericht zeigt die Konsole im Reiter *Zahlen* unter dem Verlauf, die früheren liegen auf dem Server in `improve-reports` im Datenordner. Sinnvoll wird das ab etwa 20 Läufen.
+
+**Anfragen von Data:** Braucht er Messwerte vom Server oder hat er einen Vorschlag, den er nicht selbst umsetzen darf, legt der Runner Issues in einem privaten Repo an: Label `fuer-obrien` (IT-Infrastruktur) oder `fuer-scotty` (Leiter der Factory). Vorgabe ist das Repo `factory` beim selben Besitzer, sonst `improve.inboxRepo`. Geantwortet wird als Kommentar im Issue, Data liest das beim nächsten Lauf. Mit GitHub App muss das Repo in der Installation der App stehen. Ist es nicht erreichbar oder öffentlich, läuft die Auswertung ohne Anfragen, im Log steht `improve:inbox-error`.
 
 Hast du einen Verbesserungs-PR gemergt, spielt der Server die neue Version von selbst ein, einmal am Tag ab 7 Uhr deutscher Zeit (automatischer Rollout, siehe README). Sofort geht es so:
 
@@ -273,7 +275,9 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
 | `allowedUsers` | `[]` | Weitere GitHub-Nutzer, deren Antworten und Änderungswünsche die Factory annimmt. Dein eigener Login zählt immer |
-| `improve.everyDays` | `0` (aus) | Automatischer Verbesserungs-Lauf alle X Tage. Sonst nur mit `factory-improve` |
+| `improve.at` | `"05:00"` | Ab wann Data täglich auswertet (deutsche Zeit). `""` = aus, dann nur mit `factory-improve` |
+| `improve.everyDays` | `1` | Nur alle X Tage auswerten. `0` schaltet nicht mehr aus, dafür gibt es `improve.at` |
+| `improve.inboxRepo` | `<besitzer>/factory` | Privates Repo für Anfragen von Data |
 
 Nach Änderungen: `systemctl restart software-factory`.
 

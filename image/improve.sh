@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verbesserungs-Lauf: wertet die bisherigen Läufe aus und schlägt Änderungen am Playbook vor.
 # Erwartet: REPO (Factory-Repo), GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY), MODEL
-# Daten unter /data (nur lesend), Arbeitsordner /work.
+# SINCE = Zeitpunkt der letzten Auswertung (leer beim ersten Mal).
+# Daten unter /data (nur lesend), Arbeitsordner /work. Der Runner legt dort zahlen.json und postfach.json ab und holt bericht.md und anfragen.json (runner/improve.ts).
 set -euo pipefail
 : "${REPO:?}"
 MODEL="${MODEL:-opus}"
@@ -30,7 +31,7 @@ WORK=/work; HOME_DIR=/factory
 claude_expertise
 
 set +e
-claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen)." \
+claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /work/zahlen.json (Verlauf je Tag und Woche), /data/metrics.jsonl ($LINES Läufe), /data/runs ($RUNS Zusammenfassungen), /data/berichte (deine früheren Tagesberichte) und /work/postfach.json (Anfragen an O'Brien und Scotty). Letzte Auswertung: ${SINCE:-noch keine}. Schreibe zum Schluss immer /work/bericht.md." \
   --append-system-prompt-file "$PLAYBOOK" "${MCP_ARGS[@]}" \
   --model "$MODEL" \
   --dangerously-skip-permissions \
