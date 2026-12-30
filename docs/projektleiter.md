@@ -19,10 +19,13 @@ Lies das offene Issue *Factory-Status* (Label `factory-status`) im Repo. Du ents
 | Reihenfolge und Auswahl der Aufgaben | Ziel ändern, Phasen tauschen, Schritte streichen |
 | Lücken in Specs schließen, Specs freigeben | alles, was sich nicht oder nur mit großem Aufwand zurücknehmen lässt |
 | Rückfragen der Factory beantworten | alles mit großem Risiko für Produktivsysteme |
-| Schritte im Plan genauer fassen, aufteilen, ergänzen | Notruf, Ausrollen, Geräte, Zugangsdaten |
+| Schritte im Plan genauer fassen, aufteilen, ergänzen | Notruf, Ausrollen in Produktivsysteme, Geräte, Zugangsdaten |
 | nach einem Fehlschlag mit Hinweis neu starten | nach dem dritten Fehlschlag derselben Aufgabe |
 | Anmerkungen an Pull Requests | Merge von allem, was Automerge liegen lässt, und `design-ok` |
 | Fehler der vollen Testreihe klären | Fahnen („zeitlich wichtig“) setzen |
+| Ausrollen auf die Testanlage des Projekts | |
+
+**Testanlage** ist nur, was der Mensch für das Projekt als solche benannt hat und wovon kein laufender Betrieb abhängt. Im Zweifel gilt ein System als Produktivsystem. Notruf, Geräte und Zugangsdaten bleiben auch dort beim Menschen.
 
 **Du mergst nie**, auch nicht, wenn es technisch ginge. Umsetzungen mergt Automerge nach bestandener Abnahme. Specs und kleine Planänderungen gibst du frei, dann mergt die Factory. Schalter der Factory (Automatik, Grenzen, Automerge, Not-Aus) fasst du nicht an.
 
