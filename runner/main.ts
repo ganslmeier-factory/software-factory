@@ -21,6 +21,8 @@ import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from ".
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, suiteFile, suiteGate, suiteSummary, suiteText, suitesDir, writeSuite, type SuiteState } from "./suite.ts";
+import { history } from "./history.ts";
+import { improveDue, inboxRepo, parseRequests, readInbox, reportsDir, saveReport, sendRequests, type ImproveConfig } from "./improve.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 import { HANDBOOK_MOUNT, companyPrompt, languageOf, syncHandbook, validHandbookRepo } from "./handbook.ts";
 import {
@@ -54,8 +56,8 @@ export type Config = {
   handbookRepo?: string;
   /** Sprache, in der die Stationen schreiben: "de" (Vorgabe) oder "en" */
   language?: string;
-  /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
-  improve?: { everyDays?: number };
+  /** Tägliche Auswertung durch Data (zusätzlich zu `factory-improve`), siehe improve.ts. Vorgabe: ab 05:00 */
+  improve?: ImproveConfig;
   /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
   /** Modell pro Rolle, fehlende Rollen nehmen `model` */
@@ -1201,7 +1203,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
 // ---------- Verbesserungs-Lauf ----------
 // Wertet alle bisherigen Läufe aus und schlägt Änderungen an Playbook/Skills als PR im Factory-Repo vor.
-// Auslöser: `factory-improve` (legt eine Anforderungs-Datei an) oder automatisch alle improve.everyDays Tage.
+// Auslöser: `factory-improve` (legt eine Anforderungs-Datei an) oder täglich ab improve.at (siehe improve.ts).
 // Belegt einen Agent-Platz wie jeder andere Lauf.
 
 /** Zeile für metrics.jsonl. Ohne Issue und auto, damit Aufgaben-Kennzahlen und Tagesgrenzen unberührt bleiben. */
@@ -1214,6 +1216,28 @@ export function improveMetric(cfg: Config, stream: string, now = new Date()) {
     seconds: ok && result.duration_ms ? Math.round(result.duration_ms / 1000) : null, turns: result.num_turns ?? null,
     costUsd: result.total_cost_usd ?? null, model: pickAgent(cfg, "improve").model, auto: false, tokens: claudeTokens(result),
   };
+}
+
+const improveWork = (cfg: Config) => join(cfg.dataDir, "improve-work");
+
+/** gh für das interne Repo mit Datas Anfragen: als App mit eigenem Token, der nur Issues schreiben darf */
+const inboxGh = (repo: string) => async (args: string[], input?: string) =>
+  run(["gh", ...args], { input, ...(asApp(repo) ? { env: { GH_TOKEN: await APP!.token(repo, "inbox") } } : {}) });
+
+/** Bericht und Anfragen eines beendeten Verbesserungs-Laufs übernehmen */
+async function collectImprove(cfg: Config) {
+  const work = improveWork(cfg), report = readJobFile(join(work, "bericht.md"), 50_000);
+  const requests = parseRequests(readJobJson(join(work, "anfragen.json")));
+  let note = "";
+  if (requests.length && cfg.factoryRepo) {
+    const repo = inboxRepo(cfg.improve, cfg.factoryRepo);
+    try { log("improve:requests", { repo, ...(await sendRequests(inboxGh(repo), repo, requests, redact)) }); }
+    catch (e) {
+      log("improve:inbox-error", { repo, error: redact(String(e)).slice(0, 300) });
+      note = `\n\n**Nicht zugestellt:** Anfragen an O'Brien oder Scotty konnten nicht in ${repo} angelegt werden (Ursache im Log unter improve:inbox-error).`;
+    }
+  }
+  if (report?.trim()) saveReport(cfg.dataDir, redact(report) + note);
 }
 
 async function improveRunning(cfg: Config): Promise<boolean> {
@@ -1229,38 +1253,49 @@ async function improveRunning(cfg: Config): Promise<boolean> {
     }
     const out = await docker(["logs", "--tail", "5", name]).catch(() => "");
     log("improve:finished", { container: name, tail: redact(out.trim().slice(-600)) });
-    try { appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify(improveMetric(cfg, readJobFile(join(cfg.dataDir, "improve-work", "claude.jsonl"), 500_000) ?? "")) + "\n"); }
+    try { appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify(improveMetric(cfg, readJobFile(join(improveWork(cfg), "claude.jsonl"), 500_000) ?? "")) + "\n"); }
     catch (e) { log("metrics:error", { error: String(e) }); }
+    await collectImprove(cfg).catch((e) => log("improve:error", { error: String(e) }));
     await docker(["rm", "-f", name]).catch(() => {});
   }
   return running;
 }
 
-async function maybeImprove(cfg: Config, freeSlots: number) {
-  if (freeSlots <= 0) return;
+/** Startet den Lauf, wenn er angefordert oder fällig ist. true = er belegt jetzt einen Platz. */
+async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
+  if (freeSlots <= 0) return false;
   const requested = join(cfg.dataDir, "improve-requested");
   const lastRun = join(cfg.dataDir, "improve-last");
-  const days = cfg.improve?.everyDays;
-  const due = !!days && (!existsSync(lastRun) || Date.now() - statSync(lastRun).mtimeMs > days * 86400000);
-  if (!existsSync(requested) && !due) return;
+  const metrics = join(cfg.dataDir, "metrics.jsonl");
+  const rows = readJobFile(metrics, 5_000_000) ?? "";
+  if (!existsSync(requested) && !(cfg.factoryRepo && improveDue(cfg.improve, rows, existsSync(lastRun) ? statSync(lastRun).mtimeMs : null))) return false;
   rmSync(requested, { force: true });
-  if (!cfg.factoryRepo) { log("improve:error", { error: "factoryRepo fehlt in der Config" }); return; }
+  if (!cfg.factoryRepo) { log("improve:error", { error: "factoryRepo fehlt in der Config" }); return false; }
+  const since = existsSync(lastRun) ? new Date(statSync(lastRun).mtimeMs).toISOString() : "";
   writeFileSync(lastRun, new Date().toISOString());
 
-  const work = join(cfg.dataDir, "improve-work");
+  const work = improveWork(cfg);
   const runs = join(cfg.dataDir, "runs");
-  const metrics = join(cfg.dataDir, "metrics.jsonl");
-  mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
+  const reports = reportsDir(cfg.dataDir);
+  for (const d of [work, runs, reports]) mkdirSync(d, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
+  // Reste vom letzten Lauf dürfen nicht als neues Ergebnis gelten
+  for (const f of ["bericht.md", "anfragen.json", "claude.jsonl"]) rmSync(join(work, f), { recursive: true, force: true });
+  const repo = inboxRepo(cfg.improve, cfg.factoryRepo);
+  const inbox = await readInbox(inboxGh(repo), repo).then((eintraege) => ({ erreichbar: true, eintraege }))
+    .catch((e) => { log("improve:inbox-error", { repo, error: redact(String(e)).slice(0, 300) }); return { erreichbar: false, eintraege: [] }; });
+  writeJobFile(join(work, "postfach.json"), JSON.stringify(inbox, null, 2));
+  writeJobFile(join(work, "zahlen.json"), JSON.stringify({ letzteAuswertung: since || null, ...history(rows) }, null, 2));
   const access = await githubAccess(cfg, "sf-improve", cfg.factoryRepo, "improve");
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
     "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${pickAgent(cfg, "improve").model}`, "-e", `FACTORY_LANGUAGE=${languageOf(cfg.language)}`, ...access.args, "-e", authVar,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
-    "--entrypoint", "/factory/improve.sh", cfg.image], access.env);
+    "-e", `SINCE=${since}`, "-v", `${reports}:/data/berichte:ro`, "--entrypoint", "/factory/improve.sh", cfg.image], access.env);
   log("improve:started", { repo: cfg.factoryRepo });
+  return true;
 }
 
 // ---------- Hauptschleife ----------
@@ -1803,6 +1838,10 @@ async function tick(cfg: Config) {
     usage: usageSince(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", new Date(Date.now() - 86400_000)),
   };
 
+  // Vor den Projekten: Bei nur einem Platz käme die tägliche Auswertung sonst nie an die Reihe
+  if (!improving && !a.paused && !limitFor(limits, pickAgent(cfg, "improve").model)
+    && await maybeImprove(cfg, slots.free).catch((e) => { log("improve:error", { error: String(e) }); return false; })) slots.free--;
+
   for (const r of consoleState.issues.keys()) if (!cfg.repos.includes(r)) consoleState.issues.delete(r);
   for (const r of consoleState.plans.keys()) if (!cfg.repos.includes(r)) consoleState.plans.delete(r);
   for (const r of consoleState.nightlyIssues.keys()) if (!cfg.repos.includes(r)) consoleState.nightlyIssues.delete(r);
@@ -1819,7 +1858,6 @@ async function tick(cfg: Config) {
     runs: night.usage.runs, costUsd: night.usage.costUsd,
     running: night.running, blocked: night.blocked,
   };
-  if (!a.paused && !limitFor(limits, pickAgent(cfg, "improve").model)) await maybeImprove(cfg, slots.free).catch((e) => log("improve:error", { error: String(e) }));
 }
 
 /** Fehler beenden den Start: Still mit dem persönlichen Login weiterzuarbeiten, würde die begrenzten Rechte aufheben. */

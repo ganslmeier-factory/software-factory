@@ -13,7 +13,7 @@ import { chmodSync, chownSync, existsSync, mkdirSync, readFileSync, readdirSync,
 import { join } from "node:path";
 
 export type GithubApp = { clientId: string; keyFile: string };
-export type TokenRole = "runner" | "spec" | "check" | "design" | "build" | "accept" | "preview" | "improve" | "handbook";
+export type TokenRole = "runner" | "spec" | "check" | "design" | "build" | "accept" | "preview" | "improve" | "inbox" | "handbook";
 type Permissions = Record<string, "read" | "write">;
 
 /** Rechte je Station. Prüfung und Abnahme können nichts pushen und nichts mergen. Workflows darf niemand ändern. */
@@ -28,6 +28,8 @@ export const PERMISSIONS: Record<TokenRole, Permissions> = {
   improve: { contents: "write", pull_requests: "write" },
   // Nur für den Runner: holt das Firmenhandbuch. Geht nie in einen Container.
   handbook: { contents: "read" },
+  // Nur für den Runner: Datas Anfragen im internen Repo. Geht nie in einen Container.
+  inbox: { contents: "read", issues: "write" },
 };
 
 const API = "https://api.github.com";
