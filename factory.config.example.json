@@ -32,6 +32,8 @@
     "max": 1
   },
   "factoryRepo": "AUTO",
+  "handbookRepo": "",
+  "language": "de",
   "improve": {
     "everyDays": 0
   },

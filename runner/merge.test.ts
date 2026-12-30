@@ -19,6 +19,8 @@ function world() {
   const w = {
     dir, job, cfg, stage: "review", mergeable: "CONFLICTING", head: OLD, parents: [OLD, MAIN], where: "behind", prFiles: "src/a.ts\n",
     comments: [{ author: { login: "bot" }, body: "<!-- software-factory:review:accept -->\nok", createdAt: "" }] as any[],
+    /** Eigene Antwort auf einen Aufruf, sonst gelten die unten */
+    answer: (_a: string) => undefined as string | undefined,
     runs: [] as string[][], notes: [] as string[], issueNotes: [] as string[],
     state: (s?: object) => { if (s) writeFileSync(stateFile, JSON.stringify(s)); return existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) : {}; },
     file: (name: string, v: unknown) => writeFileSync(join(job, name), typeof v === "string" ? v : JSON.stringify(v)),
@@ -34,7 +36,9 @@ function world() {
   (globalThis as any).Bun = { spawn(cmd: string[], opts: any) {
     const a = cmd.join(" ");
     let out = "", err = "";
-    if (a.includes("contents/PLAN.md")) out = JSON.stringify({ type: "file", encoding: "utf8", content: "## S\n- [ ] L1 #7\n" });
+    const own = w.answer(a);
+    if (own !== undefined) out = own;
+    else if (a.includes("contents/PLAN.md")) out = JSON.stringify({ type: "file", encoding: "utf8", content: "## S\n- [ ] L1 #7\n" });
     else if (a.includes("contents/")) err = "HTTP 404";
     else if (a.includes("/git/ref/heads/")) out = w.head + "\n";
     else if (a.includes("/commits/")) out = w.parents.join("\n") + "\n";
@@ -204,4 +208,46 @@ test("Arbeitsordner: Nach dem Lauf ohne Agent beginnt jede Station leer", () => 
   const dir = tmp(), uid = process.getuid!(), cfg = { dataDir: dir } as any;
   const kept = (mode: string) => { const d = stationDir(cfg, "o/r", 7, "build", mode, uid), f = join(d, "x"), had = existsSync(f); writeFileSync(f, ""); return had; };
   assert.deepEqual([kept("new"), kept("retry"), kept("merge"), kept("retry"), kept("conflict")], [false, true, false, false, false]);
+});
+
+test("Firmenhandbuch und Sprache: nur mit Eintrag in der Config, Handbuch nur für private Repos, Lauf ohne Agent braucht beides nicht", async () => {
+  const start = async (extra: object, priv: string, mode = "conflict") => {
+    const w = world(), base = w.cfg, sha = "1".repeat(40), asked: string[] = [];
+    w.cfg = ((a = {}) => ({ ...base(a), ...extra })) as any;
+    w.answer = (a) => {
+      if (a.includes("o/handbook")) asked.push(a);
+      if (a === "gh api repos/o/r --jq .private") return priv;
+      if (a.includes("repos/o/handbook/commits/HEAD")) return sha;
+      if (a.includes("repos/o/handbook/git/trees/")) return JSON.stringify({ tree: [{ path: "README.md", type: "blob", mode: "100644", sha: "2".repeat(40), size: 5 }] });
+      if (a.includes("repos/o/handbook/git/blobs/")) return Buffer.from("Regeln").toString("base64");
+    };
+    if (mode === "conflict") {
+      w.stage = "working"; w.state({ acceptedSha: OLD, merging: "auto", merges: 1 });
+      w.file("status.json", { status: "conflict", summary: "Konflikte in: src/a.ts" });
+      await w.finish("merge");
+    } else w.state({ acceptedSha: OLD, designSha: "d" });
+    await tick(w.cfg());
+    assert.equal(w.mode(), mode);
+    clean();
+    return { mount: w.runs[0].find((x) => x.endsWith(":/handbook:ro")), prompt: readFileSync(join(w.job, "prompt.md"), "utf8"), asked, w };
+  };
+  const on = { handbookRepo: "o/handbook", language: "en" };
+  const both = await start(on, "true\n");
+  assert.equal(readFileSync(join(both.mount!.split(":")[0], "README.md"), "utf8"), "Regeln");
+  assert.match(both.prompt, /\/handbook\/README\.md[\s\S]*auf Englisch/);
+  assert.ok(!both.w.runs[0].some((x) => x.includes("o/handbook")), "der Container erfährt weder Repo noch Zugang");
+
+  const open = await start(on, "false\n");
+  assert.equal(open.mount, undefined);
+  assert.deepEqual(open.asked, []);
+  assert.doesNotMatch(open.prompt, /\/handbook/);
+  assert.match(open.prompt, /auf Englisch/, "die Sprache gilt trotzdem");
+
+  const off = await start({}, "true\n");
+  assert.equal(off.mount, undefined);
+  assert.doesNotMatch(off.prompt, /Firmenhandbuch|Englisch/);
+
+  const merge = await start(on, "true\n", "merge");
+  assert.equal(merge.mount, undefined);
+  assert.deepEqual(merge.asked, []);
 });

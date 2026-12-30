@@ -29,8 +29,14 @@ WORK=/work; HOME_DIR=/factory
 . /factory/expertise.sh
 claude_expertise
 
+# Das Firmenhandbuch bekommt dieser Lauf nicht: Seine Vorschläge landen im Factory-Repo, das öffentlich sein kann.
+LANGUAGE_NOTE=""
+if [ "${FACTORY_LANGUAGE:-de}" = en ]; then
+  LANGUAGE_NOTE=" Schreibe Titel und Text des Pull Requests oder Issues und die Commits auf Englisch. Vorhandene deutsche Dateien führst du auf Deutsch weiter, feste Schlüsselwörter bleiben unverändert."
+fi
+
 set +e
-claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen)." \
+claude -p "Werte die bisherigen Läufe der Software Factory aus und schlage Verbesserungen vor, wie im Verbesserungs-Playbook beschrieben. Factory-Repo: $REPO (geklont unter /work/repo, Branch $BRANCH, Standard-Branch $DEFAULT_BRANCH). Daten: /data/metrics.jsonl ($LINES Läufe) und /data/runs ($RUNS Zusammenfassungen).$LANGUAGE_NOTE" \
   --append-system-prompt-file "$PLAYBOOK" "${MCP_ARGS[@]}" \
   --model "$MODEL" \
   --dangerously-skip-permissions \
