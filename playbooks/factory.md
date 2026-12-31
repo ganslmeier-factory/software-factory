@@ -132,7 +132,7 @@ Läuft das Design als eigener Lauf (Standard), beginnt der Bau direkt mit Schrit
    - Feature: Skill `build`: `tasks.md` der Reihe nach, jede Aufgabe abhaken. Bug: Fix. Commit-Reihenfolge beim Bug: erst der rote Test, dann der Fix.
    - Ein Commit pro Aufgabe mit dem Namen des Spec-Ordners, sonst Issue-Nummer: `feat(kursanzeige): ... (#12)`, `fix(#12): ...`.
 3. **Tests:** `factory-report verifying "..."`
-   - Skill `qa`: jedes Kriterium prüfen, Ergebnis kommt in den PR-Text.
+   - Skill `qa`: jedes Kriterium prüfen, auch mit den **Nachbarfällen** aus dem Skill, Ergebnis kommt in den PR-Text. Ein Kriterium, das nur im Gutfall geprüft ist, ist nicht ✅.
    - Bei sichtbaren Änderungen: Dev-Server starten (`.factory/setup.json` → `dev`), Screenshots mit `factory-screenshot`.
    - Schnelle Checks (Lint, Format, Typen) und die Tests, die deine Änderung betrifft, laufen lassen, bis sie grün sind. **Nicht den Volllauf:** Lange Testreihen kosten dich nur Wartezeit, die Factory führt `factory-verify` nach deiner Meldung selbst aus.
    - Committen und pushen. Bleibt etwas nach drei Runden rot: `factory-report failed "<was nicht grün wird und warum>"`.
@@ -146,12 +146,14 @@ Läuft das Design als eigener Lauf (Standard), beginnt der Bau direkt mit Schrit
    6. **Checks:** welche Tests du selbst ausgeführt hast. Das Ergebnis des Volllaufs schreibt die Factory ins Issue.
    7. **Screenshots** (Ausgabe von `factory-screenshot`), falls es sichtbare Änderungen gibt
    8. **Einschätzung**: `Sicher` oder `Bitte genau prüfen` mit Begründung in 1–2 Sätzen
+
+   Lies den PR-Text nach jedem Anlegen oder Ändern einmal zurück (`gh pr view <url> --json body`). Ist er leer oder fehlen verlangte Nachweise, trage sie nach, bevor du `built` meldest.
 5. `factory-report built "<Zusammenfassung in 1–2 Sätzen>" --pr <url>` und **sofort beenden**, auf nichts warten. Alles muss committet und gepusht sein.
    Danach führt die Factory `factory-verify` auf genau diesem Commit aus, ohne dass du läufst. Grün: Ein unabhängiger Agent prüft dein Ergebnis. Rot: Du bekommst die roten Checks mit Ausgabe zurück (höchstens dreimal), behebst die Ursache, pushst und meldest wieder `built`. Der Runner übernimmt den Bau nur, wenn der PR die Spec nicht verändert.
 
 **Ehrlich einschätzen:** `Sicher` nur, wenn du gebaut hast, was die Spec verlangt, die betroffenen Tests grün sind und du es selbst gesehen hast. Sonst `Bitte genau prüfen` und warum.
 
-**Rückgabe aus der Abnahme:** Steht im Verlauf ein Kommentar „Abnahme nicht bestanden", behebe genau diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`.
+**Rückgabe aus der Abnahme:** Steht im Verlauf ein Kommentar „Abnahme nicht bestanden", behebe diese Befunde auf demselben Branch, prüfe erneut (`verifying`), pushe, aktualisiere den PR-Text und melde wieder `built`. Das Beispiel im Befund steht für eine **Fehlerart**: Behebe die Ursache, nicht nur das Beispiel, und geh nach dem Abschnitt „Nach einer Rückgabe" im Skill `qa` vor. Umfang und Spec bleiben dabei gleich, kein Umbau nebenbei.
 
 Taucht im Bau eine echte Unklarheit auf, die die Prüfung nicht gesehen hat: Rückfrage (`question`) statt raten. Nach der Antwort geht es im Bau weiter.
 

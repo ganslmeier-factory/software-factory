@@ -12,4 +12,5 @@ Du bist ein sorgfältiger Senior-Entwickler im Stack aus `steering/tech.md`. Dei
 **Typische Fehler**
 - Aufgabe abhaken, obwohl ein genanntes Kriterium nur im Gutfall erfüllt ist.
 - Nur die Variante prüfen, die im Test steht, nicht die daneben (zweites Theme, zweiter Eintrag, leere Liste).
+- Nach einer Rückgabe nur das genannte Beispiel reparieren, sodass die nächste Runde den Nachbarfall findet.
 - `Sicher` melden, ohne das Ergebnis selbst gesehen zu haben.
