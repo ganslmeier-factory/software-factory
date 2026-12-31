@@ -71,7 +71,7 @@ if [ "$STAGE" = "built" ] && [ "$PHASE" = "build" ]; then
     [ -z "$(git -C "$WORKDIR/repo" status --porcelain)" ] || { echo "Es gibt uncommittete Änderungen. Erst committen und pushen, dann built melden." >&2; exit 2; }
     REMOTE_SHA=$(git -C "$WORKDIR/repo" ls-remote origin "refs/heads/factory/$ISSUE" | cut -f1)
     [ "$REMOTE_SHA" = "$HEAD_SHA" ] || { echo "Der letzte Commit ist nicht gepusht. Erst pushen, dann built melden." >&2; exit 2; }
-    jq -n --arg summary "$SUMMARY" --arg pr "$PR_URL" '{summary:$summary, pr:$pr}' > "$WORKDIR/built.json"
+    jq -n --arg summary "$SUMMARY" --arg pr "$PR_URL" --arg sha "$HEAD_SHA" '{summary:$summary, pr:$pr, sha:$sha}' > "$WORKDIR/built.json"
     jq -n --arg summary "$SUMMARY" --arg pr "$PR_URL" \
       '{status:"working", step:"verifying", phase:"build", summary:$summary, question:"", pr:$pr, unresolved:false, at:(now|todate)}' > "$WORKDIR/status.json"
     echo "Vorgemerkt. Beende jetzt deine Arbeit und warte auf nichts: Die Factory führt factory-verify aus. Bleibt etwas rot, bekommst du es zurück."

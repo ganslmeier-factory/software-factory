@@ -28,12 +28,21 @@ factory-git-setup
 git config --global init.defaultBranch main
 
 cd "$WORK"
-rm -f built.json waiting.json queue.json
+# RESUME_BUILT=1: Der vorige Lauf brach nach dem gemeldeten Bau ab. Steht der Branch noch auf diesem Commit, geht es ohne Agent
+# gleich mit den Pflicht-Checks weiter (unten).
+RESUMED=""
+if [ "${RESUME_BUILT:-}" = 1 ] && [ "$PHASE" = build ] && [ "$MODE" != merge ]; then RESUMED=$(jq -r '.sha // empty' built.json 2>/dev/null || true); fi
+[ -n "$RESUMED" ] || rm -f built.json
+rm -f waiting.json queue.json
 if [ ! -d repo/.git ]; then
   log "Klone $REPO"
   gh repo clone "$REPO" repo -- --quiet
 fi
 cd repo
+# In diesem Container läuft noch kein git: Eine Sperre stammt von einem abgebrochenen Lauf
+rm -f .git/index.lock
+# built setzt einen sauberen Stand voraus. Was jetzt herumliegt, haben abgebrochene Checks hinterlassen
+if [ -n "$RESUMED" ]; then git reset --quiet --hard && git clean -fdq; fi
 # Abgebrochener Lauf mitten in einem Merge: Offene Konflikte würden das Auschecken verhindern
 if [ -n "$(git diff --name-only --diff-filter=U)" ]; then git merge --abort || git reset --quiet --hard; fi
 git fetch --quiet origin
@@ -44,6 +53,11 @@ if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   if [ "$PHASE" = "accept" ]; then git reset --quiet --hard "origin/$BRANCH" && git clean -ffdxq; fi
 else
   git checkout --quiet -B "$BRANCH" "origin/$DEFAULT_BRANCH"
+fi
+
+if [ -n "$RESUMED" ] && [ "$(git rev-parse HEAD)" != "$RESUMED" ]; then
+  log "Der Branch steht nicht mehr auf dem gemeldeten Commit ${RESUMED:0:7}, der Agent übernimmt"
+  RESUMED=""; rm -f "$WORK/built.json"
 fi
 
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH"
@@ -138,7 +152,13 @@ run_agent() {
 # (verify.json vom Runner), läuft nicht noch einmal.
 if [ "$PHASE" = accept ]; then verify || true; fi
 
-run_agent "$WORK/prompt.md"
+if [ -n "$RESUMED" ]; then
+  log "Bau auf ${RESUMED:0:7} war schon gemeldet, es fehlen nur die Pflicht-Checks"
+  jq '{status:"working", step:"verifying", phase:"build", summary, question:"", pr, unresolved:false, at:(now|todate)}' "$WORK/built.json" > "$WORK/status.json"
+  CODE=0
+else
+  run_agent "$WORK/prompt.md"
+fi
 
 # Bau: Meldet der Agent built ohne grüne Checks (built.json), prüft die Factory. Rotes geht höchstens dreimal zurück.
 ROUND=0
@@ -158,7 +178,14 @@ while [ "$PHASE" = build ] && [ "$CODE" -eq 0 ] && [ -f "$WORK/built.json" ]; do
     echo; echo "Rote Checks liefen schon zweimal. Vollständige Ausgaben: \`$WORK/verify-logs/<check>.log\`."
     echo "Behebe die Ursache, prüfe nur die betroffenen Tests, committe, pushe und melde wieder \`factory-report built\`. Den Volllauf startest du nicht selbst."
   } > "$WORK/fix-prompt.md"
-  run_agent "$WORK/fix-prompt.md" weiter
+  if [ -n "$RESUMED" ]; then
+    # Die Sitzung des abgebrochenen Laufs gibt es in diesem Container nicht: neue Sitzung mit dem ganzen Auftrag
+    RESUMED=""
+    { cat "$WORK/prompt.md"; printf '\n\n---\n\n'; cat "$WORK/fix-prompt.md"; } > "$WORK/resume-prompt.md"
+    run_agent "$WORK/resume-prompt.md"
+  else
+    run_agent "$WORK/fix-prompt.md" weiter
+  fi
 done
 
 # Mehrere Runden: eine Ergebniszeile mit den Summen ans Ende, der Runner liest nur die letzte

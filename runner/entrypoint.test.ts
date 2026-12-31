@@ -106,6 +106,50 @@ test("Bau: Rückfrage und ungepushter Stand lösen keinen Volllauf aus", () => {
   assert.ok(!existsSync(u.at("work/built.json")));
 });
 
+/** Bau, der im Volllauf hart beendet wird: Check "a" ist schon grün, "b" läuft noch */
+async function killedInChecks(b: string) {
+  const w = setup({ a: CALL("a", "true"), b: `if [ ! -e "$ROOT/weiter" ]; then echo müll > b.txt; touch "$ROOT/steht"; sleep 60; fi; ${b}` }, 'change "neu$N" a.txt; built');
+  const p = spawn("bash", [join(IMAGE, "entrypoint.sh")], { env: w.env, detached: true, stdio: "ignore" });
+  const end = new Promise((r) => p.on("exit", r));
+  for (let i = 0; i < 200 && !existsSync(w.at("steht")); i++) await new Promise((r) => setTimeout(r, 50));
+  process.kill(-p.pid!, "SIGKILL");
+  await end;
+  assert.deepEqual([w.json("status.json").step, w.json("built.json").sha, w.read("round").trim()], ["verifying", w.remote(), "1"]);
+  writeFileSync(w.at("work/repo/.git/index.lock"), "");
+  writeFileSync(w.at("weiter"), "");
+  return w;
+}
+
+test("Abbruch im Volllauf: Der gemeldete Bau wird zu Ende geprüft, ohne Agent und ohne grüne Checks zu wiederholen", async () => {
+  const w = await killedInChecks("true"), sha = w.remote();
+  assert.equal(w.run({ MODE: "retry", RESUME_BUILT: "1" }).status, 0);
+  assert.equal(w.read("round").trim(), "1", "kein Agent");
+  assert.deepEqual([w.json("status.json").status, w.json("status.json").pr], ["accepting", "https://x/pull/5"]);
+  assert.deepEqual([w.json("verify.json").ok, w.json("verify.json").sha, w.remote()], [true, sha, sha]);
+  assert.deepEqual(w.calls(), ["a"], "der grüne Check läuft nicht noch einmal");
+});
+
+test("Abbruch im Volllauf: Rotes geht mit dem ganzen Auftrag an eine neue Sitzung", async () => {
+  const w = await killedInChecks('[ "$(cat a.txt)" = neu2 ]');
+  assert.equal(w.run({ MODE: "retry", RESUME_BUILT: "1" }).status, 0);
+  assert.equal(w.read("round").trim(), "2");
+  const prompt = w.read("prompts").split("\n---\n").slice(1).join("\n");
+  assert.match(prompt, /Auftrag[\s\S]*nicht grün/);
+  assert.doesNotMatch(prompt, /--continue/);
+  assert.equal(w.json("status.json").status, "accepting");
+});
+
+test("Abbruch im Volllauf: Ohne Freigabe des Runners oder nach einem neuen Commit fängt der Agent an", async () => {
+  const w = await killedInChecks("true");
+  assert.equal(w.run({ MODE: "retry" }).status, 0);
+  assert.equal(w.read("round").trim(), "2");
+  const x = await killedInChecks("true");
+  x.git(x.at("dev"), "pull", "-q", "origin", "factory/7");
+  x.commit("factory/7", { "c.txt": "c\n" });
+  assert.equal(x.run({ MODE: "retry", RESUME_BUILT: "1" }).status, 0);
+  assert.equal(x.read("round").trim(), "2");
+});
+
 test("Abnahme: Das Prüfergebnis liegt vor dem Prüfer bereit, ein Ausreißer wird benannt", () => {
   const w = setup({ test: CALL("test", 'if [ -e "$ROOT/zweiter" ]; then true; else touch "$ROOT/zweiter"; false; fi') },
     'cp "$FACTORY_WORK/verify.md" "$ROOT/gesehen"; factory-verify > "$ROOT/nochmal"');
