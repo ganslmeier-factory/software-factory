@@ -187,6 +187,83 @@ test("Selbst gemeldeter Fehlschlag: nur ein automatischer Neustart", async () =>
   clean();
 });
 
+test("Abgebrochener Lauf: ein Neustart von selbst, gemeldeter Bau wird weitergeprüft, danach entscheidet der Mensch", async () => {
+  const w = world(), verifying = () => { w.file("status.json", { status: "working", step: "verifying" }); w.file("built.json", { summary: "s", pr: "u5", sha: HEAD }); w.file("claude.jsonl", { type: "result", result: "gemeldet" }); };
+  const resumed = () => w.runs[0]?.includes("RESUME_BUILT=1");
+  // Bau nach einer Rückgabe: Der Ordner bliebe sonst nicht erhalten
+  w.stage = "working"; w.comments = [{ author: { login: "bot" }, body: "<!-- software-factory:rework:accept -->\nBefund", createdAt: "" }];
+  writeFileSync(join(w.dir, "state", "o__r__7.station"), "build"); // schreibt der Runner beim Start
+  w.state({ designSha: "d" }); verifying(); w.file("verify.json", green(HEAD));
+  await w.finish("rework", "build", undefined, false, 137);
+  assert.deepEqual([w.stage, w.issueNotes, w.metric().status, w.metric().exitCode], ["working", [], "interrupted", 137]);
+  await w.tick();
+  assert.ok(resumed() && existsSync(join(w.job, "built.json")) && existsSync(join(w.job, "verify.json")));
+  assert.ok(!existsSync(join(w.job, "claude.jsonl")), "alte Ausgabe weg");
+  assert.equal(w.state().interrupted, "used");
+
+  // Zweiter Abbruch: kein Neustart mehr, auch nicht über die Automatik
+  verifying();
+  await w.finish("rework", "build", undefined, false, 137);
+  assert.equal(w.stage, "failed");
+  assert.match(w.issueNotes[0], /kein Ergebnis gemeldet \(Exit-Code 137, von außen beendet/);
+  w.comments.push({ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->\nx", createdAt: "2026-12-31T17:00:00Z" });
+  await w.tick();
+  assert.equal(w.runs.length, 0);
+
+  // Der Mensch startet neu: Der Agent liest den Kommentar, und dieser Lauf darf wieder einmal abbrechen
+  w.comments.push({ author: { login: "bot" }, body: "bitte weiter", createdAt: "2026-12-31T18:00:00Z" });
+  await w.tick();
+  assert.equal(w.mode(), "retry");
+  assert.ok(!resumed() && !existsSync(join(w.job, "built.json")));
+  await w.finish("retry", "build", undefined, false, 1);
+  assert.deepEqual([w.stage, w.state().interrupted], ["working", "next"]);
+  clean();
+});
+
+test("Abgebrochener Lauf: Nur ein Kommentar, den er nicht kannte, holt den Agenten zurück", async () => {
+  const start = async (at: string) => {
+    const w = world(); w.stage = "working"; writeFileSync(join(w.dir, "state", "o__r__7.station"), "build");
+    w.comments = [{ author: { login: "bot" }, body: "<!-- software-factory:failed:build -->\nx", createdAt: "2026-12-28T08:00:00Z" }, { author: { login: "bot" }, body: "bitte weiter", createdAt: at }];
+    w.file("status.json", { status: "working", step: "verifying" }); w.file("built.json", { summary: "s", pr: "u5", sha: HEAD });
+    await w.finish("retry", "build", undefined, false, 137); // Lauf begann um 10:00
+    await w.tick(); clean();
+    return w.runs[0].includes("RESUME_BUILT=1");
+  };
+  assert.deepEqual([await start("2026-12-28T09:00:00Z"), await start("2026-12-28T10:30:00Z")], [true, false]);
+});
+
+test("Claude-Kontingent leer beim Neustart nach einem Abbruch: wartet und läuft weiter, statt als verloren zu gelten", async () => {
+  const w = world(); w.stage = "working"; w.comments = [];
+  w.state({ interrupted: "used", autoRetries: 1 });
+  w.file("status.json", { status: "working" });
+  w.file("claude.jsonl", { type: "result", is_error: true, result: "You've hit your session limit · resets 3pm" });
+  await w.finish("retry", "build", undefined, false, 1);
+  assert.deepEqual([w.metric().status, w.state().interrupted, w.stage], ["limit", "next", "working"]);
+  clean();
+});
+
+test("Kein Abbruch: Agent endet still oder mit Fehler, Zeitlimit, Not-Aus", async () => {
+  const end = async (exitCode: number, claude: object, reason?: string, stopped = false) => {
+    const w = world(); w.stage = "working"; w.file("status.json", { status: "working" }); w.file("claude.jsonl", { type: "result", result: "x", ...claude });
+    await w.finish("new", "build", reason, stopped, exitCode);
+    return [w.stage, w.metric().status];
+  };
+  for (const r of [await end(0, {}), await end(1, { is_error: true }), await end(137, {}, "Zeitlimit"), await end(137, {}, "Not-Aus", true)]) assert.deepEqual(r, ["failed", "failed"]);
+});
+
+test("Abbruch in der Prüfung: startet einmal neu und gilt nicht als verlorener Lauf", async () => {
+  const w = world(); w.stage = "checking"; w.comments = [];
+  await w.finish("new", "check", undefined, false, 255);
+  assert.equal(w.stage, "checking");
+  await w.tick();
+  assert.equal(w.runs.length, 1);
+  assert.deepEqual([w.state().interrupted, w.state().lostRetries], ["used", undefined]);
+  await w.tick(); // Container spurlos weg: Der eine Neustart ist verbraucht
+  assert.equal(w.runs.length, 0);
+  assert.equal(w.stage, "failed");
+  clean();
+});
+
 test("Zeitlimit zählt nur die Arbeit des Agenten, die Gesamtdauer ist trotzdem begrenzt", () => {
   const dir = tmp(), now = 1_800_000_000_000;
   assert.equal(waitedMinutes(dir, now), 0);
