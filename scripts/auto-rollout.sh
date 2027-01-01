@@ -24,6 +24,8 @@ WAITING=
 COLLECTING=
 trap '[ -n "$WAITING" ] || rm -f "$PENDING"; [ -n "$COLLECTING" ] || rm -f "$NEXT" "$NEXT.new"' EXIT
 [ -e "$OFF" ] && exit 0
+# Während einer Wartung nichts einspielen, sonst startet der Dienst mitten in der Arbeit am Server neu
+[ -e "$(dirname "$STATE")/maintenance.json" ] && exit 0
 git fetch --quiet origin main 2>/dev/null || exit 0
 OLD=$(git rev-parse HEAD)
 NEW=$(git rev-parse origin/main)

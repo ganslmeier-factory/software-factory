@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -25,6 +25,7 @@ esac`);
   const e = { ...process.env, PATH: `${dir}:${process.env.PATH}`, FACTORY_BIN_DIR: dir, FACTORY_SYSTEMD_DIR: join(dir, "units"), FACTORY_DATA_DIR: dir, FAIL_BUILD: "", FAIL_CURL: "", ...env };
   execFileSync(join(root, "scripts/rollout.sh"), ["--install"], { env: e });
   assert.ok(!existsSync(join(dir, "log")), "--install darf nichts bauen");
+  assert.equal(realpathSync(join(dir, "factory-maintenance")), join(root, "scripts/maintenance.sh"));
   const r = spawnSync(join(dir, "factory-rollout"), { env: e, encoding: "utf8" });
   return { ...r, dir, log: readFileSync(join(dir, "log"), "utf8") };
 }

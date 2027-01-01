@@ -17,6 +17,7 @@ import { CONFLICT_REASON, autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMe
 import { claudeTokens } from "./usage.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
 import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
+import { maintenanceOf, maintenanceText, reportMaintenance } from "./maintenance.ts";
 import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
@@ -1470,9 +1471,9 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
 /** Automatik-Stand für einen Durchlauf: Einstellungen, Verbrauch der letzten 24 Stunden und Pausen */
 type Night = { a: Automation; usage: { runs: number; costUsd: number }; running: number; blocked: string; limits: ClaudeLimits };
 
-async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number; blocked?: boolean }, night: Night) {
+async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number; blocked?: boolean; maintenance?: boolean }, night: Night) {
   // Irgendwo ein Platz frei? Ob der Job dorthin darf, klärt placeFor
-  const anyFree = () => !slots.blocked && (slots.free > 0 || workersOf(cfg).workers.some((w) => freeOn(cfg, w) > 0));
+  const anyFree = () => !slots.blocked && !maintenanceOf(cfg.dataDir) && (slots.free > 0 || workersOf(cfg).workers.some((w) => freeOn(cfg, w) > 0));
   let issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   const openNumbers = new Set(issues.map((i) => i.number));
@@ -1773,7 +1774,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
         "--json", "number,title,url,createdAt", "--limit", "20"])));
     } catch (e) { log("nightly:error", { repo, error: String(e) }); }
   } else consoleState.nightlyIssues.delete(repo);
-  await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
+  // Vorschauen bauen Images: nicht während einer Wartung
+  if (!slots.maintenance) await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
   // Nur für die Kennzahlen: ein Fehler hält nichts auf, der nächste Durchlauf versucht es wieder
   await collectSignals(gh, cfg.dataDir, repo).catch((e) => log("signals:error", { repo, error: redact(String(e)).slice(0, 200) }));
 }
@@ -1965,10 +1967,12 @@ async function tick(cfg: Config) {
   }
   // Neue Version wartet: nichts Neues starten, damit scripts/auto-rollout.sh zum Zug kommt
   const draining = rolloutPending(cfg.dataDir), limits = readLimits(cfg.dataDir);
-  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - onMaster.length - suites - (improving ? 1 : 0), blocked: a.paused || draining, codex: containers.filter((c) => c.agent === "codex").length };
-  await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
+  // Wartungsstopp: nichts Neues starten, Laufendes wird fertig
+  const maintenance = maintenanceOf(cfg.dataDir), hold = a.paused || draining || !!maintenance;
+  const slots = { free: hold ? 0 : cfg.maxParallel - onMaster.length - suites - (improving ? 1 : 0), blocked: hold, maintenance: !!maintenance, codex: containers.filter((c) => c.agent === "codex").length };
+  if (!maintenance) await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
   const night: Night = {
-    a, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : draining ? ROLLOUT_TEXT : "", limits,
+    a, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : maintenance ? maintenanceText(maintenance) : draining ? ROLLOUT_TEXT : "", limits,
     usage: usageSince(readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "", new Date(Date.now() - 86400_000)),
   };
 
@@ -1992,6 +1996,10 @@ async function tick(cfg: Config) {
     runs: night.usage.runs, costUsd: night.usage.costUsd,
     running: night.running, blocked: night.blocked,
   };
+  reportMaintenance(cfg.dataDir, maintenance, [
+    ...containers.map((c) => `${c.repo.split("/")[1]} #${c.issue}${c.host ? ` auf ${c.host}` : ""}`),
+    ...(suites ? ["volle Testreihe"] : []), ...(improving ? ["Auswertung von Data"] : []),
+  ]);
 }
 
 /** Fehler beenden den Start: Still mit dem persönlichen Login weiterzuarbeiten, würde die begrenzten Rechte aufheben. */

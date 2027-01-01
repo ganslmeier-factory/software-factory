@@ -20,6 +20,7 @@ import { AUTO_ROLES, MAX_RUNS_PER_DAY, automationOf, listed } from "./automation
 import { autoMergeJobs, setAutoMergeJobs } from "./automerge.ts";
 import { STUCK, nextUp, stageName, treeView, yourTurn, type Job } from "./planview.ts";
 import { LEAD_NAME, leadActive } from "./lead.ts";
+import { isMaintenanceText, maintenanceOf, maintenanceView, setMaintenance } from "./maintenance.ts";
 import { flagsOf, setFlag, validDay } from "./schedule.ts";
 import { stepBuilt, stepKey } from "./picks.ts";
 import { suiteFile } from "./suite.ts";
@@ -438,7 +439,9 @@ async function state(cfg: Config) {
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: stageName(i), human: STUCK.has(i.stage) })),
     repos: cfg.repos,
-    automation: { ...a, night: consoleState.night },
+    // Nach dem Aufheben steht der alte Satz noch bis zum nächsten Durchlauf im Speicher
+    automation: { ...a, night: { ...consoleState.night, blocked: isMaintenanceText(consoleState.night.blocked) ? "" : consoleState.night.blocked } },
+    maintenance: maintenanceView(cfg.dataDir),
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     rolloutNext: nextRollout(cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
@@ -599,6 +602,16 @@ function handle(path: string) {
       writeConfig(path, config);
       console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:config", fields: Object.keys(update) }));
       return json({ ok: true, config: publicConfig(config) });
+    }
+    if (req.method === "POST" && url.pathname === "/api/maintenance") {
+      if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
+      let body: any;
+      try { body = await req.json(); } catch { return json({ errors: ["Kein gültiges JSON"] }, 400); }
+      if (typeof body?.on !== "boolean") return json({ errors: ["Wartungsstopp: an oder aus"] }, 400);
+      const was = maintenanceOf(cfg.dataDir);
+      setMaintenance(cfg.dataDir, body.on, "Konsole");
+      console.log(JSON.stringify({ t: new Date().toISOString(), event: "console:maintenance", on: body.on, was }));
+      return json({ ok: true, message: body.on ? "Wartungsstopp gesetzt. Laufendes wird noch fertig." : "Wartungsstopp aufgehoben. Die Factory arbeitet beim nächsten Durchlauf weiter." });
     }
     if (req.method === "POST" && url.pathname === "/api/plan/flag") {
       if (req.headers.get("x-factory-console") !== "1") return json({ errors: ["Aufruf nicht erlaubt"] }, 403);
