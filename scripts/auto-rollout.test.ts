@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 
-function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; pending?: boolean; workers?: object; startsOk?: (head: string) => boolean; state?: object; off?: boolean; now?: string; merges?: string[]; at?: string } = {}) {
+function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; pending?: boolean; workers?: object; startsOk?: (head: string) => boolean; state?: object; off?: boolean; maintenance?: boolean; now?: string; merges?: string[]; at?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sf-auto-"));
   const bin = join(dir, "bin"), data = join(dir, "data");
   mkdirSync(bin); mkdirSync(join(dir, "scripts")); mkdirSync(data);
@@ -37,6 +37,7 @@ esac`);
   if (opts.state) writeFileSync(join(data, "autorollout.json"), JSON.stringify(opts.state));
   if (opts.off) f("off", "");
   if (opts.workers) writeFileSync(join(data, "workers.json"), JSON.stringify(opts.workers));
+  if (opts.maintenance) writeFileSync(join(data, "maintenance.json"), "{}");
   if (opts.pending) writeFileSync(join(data, "rollout-pending"), "");
   f("config.json", JSON.stringify(opts.at ? { rolloutAt: opts.at } : {}));
   const r = spawnSync(join(dir, "scripts/auto-rollout.sh"), {
@@ -68,6 +69,13 @@ test("Auto-Rollout: nichts Neues, ausgeschaltet oder ein Job läuft → nichts t
     assert.equal(r.pending, !!o.busy, "nur wer auf laufende Jobs wartet, hält Neues an");
   }
   for (const o of [{ remote: "aaa" }, { off: true }, { busy: true, dirty: true }]) assert.equal(run({ ...o, pending: true }).pending, false, JSON.stringify(o));
+});
+
+test("Auto-Rollout: während einer Wartung bleibt der Stand liegen", () => {
+  const r = run({ maintenance: true });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.log, "");
+  assert.equal(r.head, "aaa");
 });
 
 test("Auto-Rollout: lokale Änderungen auf dem Server werden nicht überschrieben", () => {

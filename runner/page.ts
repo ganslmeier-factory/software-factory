@@ -73,6 +73,7 @@ ul.tasks li.done{color:var(--fg2)}ul.tasks li.now{color:var(--fg1);font-weight:6
 .tg input{position:absolute;opacity:0;pointer-events:none}.tg label:has(input:checked){background:var(--accent);color:var(--accent-fg);font-weight:600}.tg label:has(input:focus-visible){outline:2px solid var(--focus)}
 .tg.sm{font-size:12px}.tg.sm label{padding:2px 8px}
 .tg.off{opacity:.6}.tg.off label{cursor:default}
+.btn.hold{background:none;color:var(--fg1);border-color:var(--border-2)}.btn.hold.on{background:var(--cyber-gelb);color:#0A1949;border-color:var(--cyber-gelb)}
 .btn.stop{background:none;color:var(--signal);border-color:var(--signal)}.btn.stop.on{background:var(--signal);color:#fff}
 .banner{border:1px solid var(--signal);color:var(--signal);border-radius:var(--radius-md);padding:8px 12px;margin-bottom:16px;font-weight:600}.banner.info{border-color:var(--border-2);color:var(--fg1)}.banner:empty{display:none}
 .banner.news::before{content:"News";display:inline-block;margin-right:10px;padding:2px 10px;border-radius:var(--radius-pill);background:var(--cyber-gelb);color:#0A1949;font-size:11px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;vertical-align:1px}
@@ -168,7 +169,8 @@ ${CHART_CSS}
       <div><label class="f" for="f-rollout">Updates der Factory einspielen ab</label><input type="time" id="f-rollout" required><p class="hint">Einmal am Tag, deutsche Zeit.</p></div>
       <div><label class="f" for="f-improve">Data wertet die Zahlen aus ab</label><input type="time" id="f-improve"><p class="hint">Einmal am Tag, sobald ein Platz frei ist. Leer = aus.</p></div>
     </div></details>
-  <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn stop" id="a-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
+  <div class="actions"><button class="btn" id="save-auto">Speichern</button><button class="btn hold" id="a-maint" aria-describedby="h-stop">Wartungsstopp</button><button class="btn stop" id="a-stop" aria-describedby="h-stop">Not-Aus</button><span class="msg" id="m-auto" role="status"></span></div>
+  <p class="hint" id="h-stop"><b>Wartungsstopp:</b> Es startet nichts Neues, Laufendes wird fertig. Oben steht, wann der Server frei ist. Er gilt auch nach einem Neustart, bis ihn jemand aufhebt. <b>Not-Aus:</b> Bricht Laufendes sofort ab.</p>
 </div></section>
 <section id="team" hidden><div class="narrow">
   <div class="card"><h2>${LEAD_NAME}, Projektleiter</h2><p style="margin-top:-8px">Je Projekt wählbar. Name, Regeln und Befugnisse gelten für jeden Anbieter gleich.</p><div id="t-leads"></div></div>
@@ -287,8 +289,8 @@ function mergeToggle(repo,nums,auto,allowed){const opt=(v,t)=>'<label><input typ
 const money=(n)=>(n||0).toFixed(0)+" $";
 function render(){const s=STATE,p=project();if(!p)return;const a=s.automation,n=a.night||{};
   $("#proj").innerHTML=s.projects.length>1?s.projects.map((x)=>'<button type="button" data-project="'+esc(x.repo)+'" aria-pressed="'+(x===p)+'">'+esc(x.repo.split("/")[1])+(x.turns.length?" · "+x.turns.length:"")+'</button>').join(""):"";
-  const hold=a.paused?"Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb.":n.blocked?n.blocked+".":s.rolloutNext?s.rolloutNext+".":"";
-  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);$(b).classList.toggle("news",!a.paused&&(n.blocked===${JSON.stringify(ROLLOUT_TEXT)}||!n.blocked&&!!s.rolloutNext));}
+  const mt=s.maintenance,hold=a.paused?"Not-Aus aktiv: Die Factory startet nichts. Fortsetzen unter Betrieb."+(mt?" "+mt.text:""):mt?mt.text:n.blocked?n.blocked+".":s.rolloutNext?s.rolloutNext+".":"";
+  for(const b of ["#hold","#hold2"]){$(b).textContent=hold;$(b).classList.toggle("info",!a.paused);$(b).classList.toggle("news",!a.paused&&!mt&&(n.blocked===${JSON.stringify(ROLLOUT_TEXT)}||!n.blocked&&!!s.rolloutNext));}
   const d=p.dispatch,name=esc(s.leadName);
   $("#lead-at").innerHTML=d?'<a href="'+esc(d.url)+'" target="_blank" rel="noopener">Einsatzplan</a> von '+esc(clock(d.updatedAt))+' Uhr':"";
   const next=p.next.length?'<dt>Nächste Plätze</dt><dd>'+p.next.map((i)=>'<a href="'+esc(i.url)+'" target="_blank" rel="noopener">'+esc(i.step||"#"+i.number)+'</a>').join(", ")+'</dd>':"";
@@ -354,6 +356,7 @@ async function loadState(){
         +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("")||'<tr><td class="empty" colspan="4">Noch kein Lauf erfasst. Den Befehl nennt das Projekt in <span class="mono">.factory/setup.json</span> unter <span class="mono">suite</span>.</td></tr>';
     renderHosts(s.hosts||[]);
     $("#u-runs").textContent="Zuletzt "+(n.runs||0)+(n.running?", dazu "+n.running+" laufend":"");$("#u-cost").textContent="Zuletzt "+money(n.costUsd)+", rechnerisch";
+    const mb=$("#a-maint");mb.textContent=s.maintenance?"Wartung beenden":"Wartungsstopp";mb.classList.toggle("on",!!s.maintenance);mb.dataset.on=s.maintenance?"1":"";
     const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
     $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Updates der Factory",s.access.rolloutAt],["Letztes Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
     render();
@@ -426,6 +429,9 @@ $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode
   if(mode==="individual"){automation.roles={};for(const [k] of AROLES)automation.roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";}
   const workers={};document.querySelectorAll("[data-worker]").forEach((c,i)=>{workers[c.dataset.worker]={enabled:c.checked,slots:+document.querySelectorAll("[data-wslots]")[i].value};});
   save({automation,...(Object.keys(workers).length?{workers}:{}),maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value,improveAt:$("#f-improve").value},$("#m-auto"),ev.currentTarget);});
+$("#a-maint").addEventListener("click",async(ev)=>{const b=ev.currentTarget,m=$("#m-auto");b.disabled=true;m.className="msg";m.textContent="Speichere …";
+  try{const d=await api("/api/maintenance",POST({on:!b.dataset.on}));m.className="msg ok";m.textContent=d.message;}catch(e){m.className="msg err";m.textContent=e.message;}
+  b.disabled=false;await loadState();});
 $("#a-stop").addEventListener("click",(ev)=>save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);
