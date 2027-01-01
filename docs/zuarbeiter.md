@@ -40,21 +40,22 @@ Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bl
 
 - Linux auf x86-64 wie der Master, Docker, SSH-Server, Zeitabgleich (weicht die Uhr um mehr als zwei Minuten ab, bekommt er nichts)
 - ein Nutzer `factory` in der Gruppe `docker`, Anmeldung nur mit Schlüssel
-- SSH nur vom Master erreichbar. Ausgehend braucht er GitHub, die Claude-API und die Paketquellen der Projekte.
+- Firewall eingehend: nur TCP 22 vom Master. Sonst nichts, der Zuarbeiter bietet keine eigenen Dienste an.
+- Firewall ausgehend: DNS und Internet (GitHub, Claude-API, Paketquellen), das übrige Heimnetz gesperrt wie beim Master. Mit `testAccess` zusätzlich die Adressen und Ports der Testsysteme, das muss nicht 443 sein.
 
 > Zugriff auf Docker ist voller Zugriff auf diesen Rechner. Dort liegen während eines Laufs außerdem das Claude-Token und ein kurzlebiger GitHub-Token. Auf demselben System sollte nichts anderes Wichtiges laufen.
 
-**Auf dem Master**, als der Nutzer, unter dem die Factory läuft (Vorgabe `root`): Schlüssel anlegen und den öffentlichen Teil beim Nutzer `factory` auf dem Zuarbeiter eintragen.
+**Auf dem Master**, als der Nutzer, unter dem die Factory läuft (Vorgabe `root`): Schlüssel anlegen und den öffentlichen Teil beim Nutzer `factory` auf dem Zuarbeiter eintragen, in `~/.ssh/authorized_keys` mit `from="<Adresse des Masters>",restrict ` davor. Ist das Heimnetz für den Master gesperrt, braucht seine Firewall eine Ausnahme: ausgehend TCP 22 zum Zuarbeiter, vor der Sperre.
 
 ```bash
 sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/zuarbeiter
 ```
 
-`/root/.ssh/config`:
+`/root/.ssh/config` (`HostName` ist die Adresse der VM, nicht die des Proxmox-Rechners darunter):
 
 ```
 Host tarox
-  HostName 192.168.2.11
+  HostName 192.168.2.27
   User factory
   IdentityFile /root/.ssh/zuarbeiter
   BatchMode yes
@@ -70,7 +71,7 @@ sudo ssh -o BatchMode=no tarox docker version
 sudo docker -H ssh://tarox version
 ```
 
-Dann in `factory.config.json`:
+Dann in `/etc/software-factory/config.json`, erst wenn die Factory auf einem Stand mit dieser Funktion läuft. Ein Neustart ist nicht nötig, der Eintrag gilt ab dem nächsten Durchlauf:
 
 ```json
 "workers": [
@@ -82,7 +83,7 @@ Dann in `factory.config.json`:
 |---|---|
 | `slots` | gleichzeitige Läufe dort, 0 bis 8. Je Lauf gilt `containerMemory`. |
 | `repos` | nur diese Repos dürfen dorthin |
-| `testAccess` | Repos, deren `repo-env` mitgehen darf. Der Zuarbeiter muss die Testsysteme dann auch erreichen. |
+| `testAccess` | Repos, deren `repo-env` mitgehen darf. Hat ein Repo eine solche Datei und fehlt hier, laufen Design, Umsetzung und Abnahme nur auf dem Master. Der Zuarbeiter muss die Testsysteme dann auch erreichen. |
 | `enabled` | `false` = abgemeldet, auch in der Konsole |
 
 Adresse und Repos ändert nur, wer auf dem Server arbeitet. Die Konsole stellt Plätze und An- und Abmelden um.
