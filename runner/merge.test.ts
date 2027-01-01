@@ -251,6 +251,20 @@ test("Kein Abbruch: Agent endet still oder mit Fehler, Zeitlimit, Not-Aus", asyn
   for (const r of [await end(0, {}), await end(1, { is_error: true }), await end(137, {}, "Zeitlimit"), await end(137, {}, "Not-Aus", true)]) assert.deepEqual(r, ["failed", "failed"]);
 });
 
+test("Container angelegt, aber nie gestartet (Exit-Code 0): gilt als Abbruch, beim zweiten Mal entscheidet der Mensch", async () => {
+  const w = world(); w.stage = "checking"; w.comments = [];
+  const end = () => finish(w.cfg(), { name: "c", repo: "o/r", issue: 7, phase: "check", mode: "new", running: false,
+    startedAt: "0001-01-01T00:00:00Z", finishedAt: "0001-01-01T00:00:00Z", exitCode: 0 } as any);
+  await end();
+  assert.deepEqual([w.stage, w.metric().status, w.metric().seconds, w.issueNotes], ["checking", "interrupted", 0, []]);
+  await w.tick();
+  assert.equal(w.runs.length, 1);
+  await end();
+  assert.equal(w.stage, "failed");
+  assert.match(w.issueNotes.at(-1)!, /angelegt, aber nie gestartet/);
+  clean();
+});
+
 test("Abbruch in der Prüfung: startet einmal neu und gilt nicht als verlorener Lauf", async () => {
   const w = world(); w.stage = "checking"; w.comments = [];
   await w.finish("new", "check", undefined, false, 255);

@@ -941,7 +941,9 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   };
   let problem = reason ?? null;
   const silent = !problem && !(status.status && endStates[c.phase].includes(status.status));
-  if (silent) problem = `Der Lauf hat kein Ergebnis gemeldet (Exit-Code ${c.exitCode}${c.exitCode === 137 ? ", von außen beendet oder Arbeitsspeicher voll" : ""}).`;
+  // Stirbt Docker oder der Runner zwischen Anlegen und Start, bleibt ein Container ohne Startzeit (Jahr 1) und mit Exit-Code 0 zurück
+  const neverStarted = !(Date.parse(c.startedAt) > 0);
+  if (silent) problem = neverStarted ? "Der Container wurde angelegt, aber nie gestartet." : `Der Lauf hat kein Ergebnis gemeldet (Exit-Code ${c.exitCode}${c.exitCode === 137 ? ", von außen beendet oder Arbeitsspeicher voll" : ""}).`;
   const codex = c.agent === "codex";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `${codex ? "Codex" : "Claude Code"} wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
   // Codex: erneuerte Anmeldung übernehmen, Fehler von OpenAI merken. Lag es an Plus oder der Modellversion, startet der Lauf neu mit dem nächsten Weg.
@@ -981,9 +983,9 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     }
   }
   // Abbruch mitten im Lauf (Neustart von Docker oder Server, Verbindung weg): einmal von selbst neu starten, danach entscheidet der Mensch.
-  // Beendet sich der Agent selbst ohne Meldung (Exit-Code 0) oder mit einem Fehler, ist das kein Abbruch.
+  // Auch ein nie gestarteter Container zählt. Beendet sich der Agent selbst ohne Meldung (Exit-Code 0) oder mit einem Fehler, ist das kein Abbruch.
   let interrupted = false;
-  if (silent && c.exitCode !== 0 && !result.is_error && !stoppedByHuman && !limited && !switchAgent && !safetyRetry) {
+  if (silent && (neverStarted || c.exitCode !== 0) && !result.is_error && !stoppedByHuman && !limited && !switchAgent && !safetyRetry) {
     const s = getState(cfg, c.repo, c.issue);
     interrupted = !s.interrupted && !s.lostRetries;
   }
