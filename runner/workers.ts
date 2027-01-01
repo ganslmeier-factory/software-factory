@@ -157,7 +157,7 @@ async function contact(cfg: Config, w: WorkerConfig, log: Log) {
     });
   }
 }
-type Log = (event: string, data?: Record<string, unknown>) => void;
+export type Log = (event: string, data?: Record<string, unknown>) => void;
 
 async function cleanVolumes(cfg: Config, w: WorkerConfig) {
   const mine = readLedger(cfg)[w.name] ?? { jobs: {}, homes: {} };

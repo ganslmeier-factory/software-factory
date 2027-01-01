@@ -16,6 +16,7 @@ import {
 import { CONFLICT_REASON, autoMergeJobs, isAutoMergeJob, setAutoMergeJobs, tryMerge } from "./automerge.ts";
 import { claudeTokens } from "./usage.ts";
 import { AppAuth, jobToken, plainLogin, renewTokens, repoOfArgs, type GithubApp, type TokenRole } from "./ghapp.ts";
+import { baseId, cleanImages, cleaningImages, projectImage } from "./images.ts";
 import { ROLLOUT_TEXT, claudeLimit, limitFor, limitText, readLimits, rolloutPending, writeLimit, type ClaudeLimits } from "./limits.ts";
 import { maintenanceOf, maintenanceText, reportMaintenance } from "./maintenance.ts";
 import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from "./schedule.ts";
@@ -626,8 +627,8 @@ async function imageFor(cfg: Config, repo: string, branch?: string): Promise<str
     const text = readFileSync(dockerfile, "utf8");
     const hash = createHash("sha256").update(text);
     for (const src of copySources(text)) hashPath(hash, resolve(ctx), src);
-    const base = (await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"])).trim().replace("sha256:", "").slice(0, 12);
-    const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${hash.digest("hex").slice(0, 12)}-${base}`;
+    const base = baseId(await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"]));
+    const tag = `${projectImage(repo)}:${hash.digest("hex").slice(0, 12)}-${base}`;
     const exists = await docker(["image", "inspect", tag]).then(() => true).catch(() => false);
     if (!exists) {
       log("image:building", { repo, ref: ref || "default", tag });
@@ -1992,6 +1993,8 @@ async function tick(cfg: Config) {
     catch (e) { log("repo:error", { repo, error: String(e) }); }
   }
 
+  if (!hold) cleanImages(docker, cfg.image, cfg.repos, log); // in the background
+
   consoleState.night = {
     runs: night.usage.runs, costUsd: night.usage.costUsd,
     running: night.running, blocked: night.blocked,
@@ -1999,6 +2002,7 @@ async function tick(cfg: Config) {
   reportMaintenance(cfg.dataDir, maintenance, [
     ...containers.map((c) => `${c.repo.split("/")[1]} #${c.issue}${c.host ? ` auf ${c.host}` : ""}`),
     ...(suites ? ["volle Testreihe"] : []), ...(improving ? ["Auswertung von Data"] : []),
+    ...(cleaningImages() ? ["Aufräumen alter Images"] : []),
   ]);
 }
 

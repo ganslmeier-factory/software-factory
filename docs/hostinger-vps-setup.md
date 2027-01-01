@@ -260,6 +260,8 @@ factory-rollout
 
 Der Befehl bringt auch Claude Code im Job-Image auf die neueste Version und zeigt sie an. Du kannst ihn deshalb auch ohne neuen PR ausführen, etwa wenn ein neues Modell erscheint. Laufende Jobs arbeiten mit dem bisherigen Image zu Ende.
 
+Alte Images räumt die Factory selbst weg, nach jedem Start und dann alle sechs Stunden, im Hintergrund: Projekt-Images (`sf-job-…`), die auf einem abgelösten Job-Image beruhen oder zu einem entfernten Projekt gehören, und Build-Cache, den seit 48 Stunden kein Bau gebraucht hat. Was ein Container noch nutzt, bleibt, ebenso fremde Images. Den Cache teilen sich alle Builds auf dem Server; fehlt er, dauert ein fremder Bau nur einmal länger. Was entfernt wurde, steht im Journal: `journalctl -u software-factory | grep images:`
+
 > Damit Verbesserungs-PRs bei dir landen, brauchst du eine eigene Kopie: Hast du auf dem Server deinen Fork geklont (Tipp in Schritt 3), trägt `add-repo.sh` ihn automatisch als `factoryRepo` ein. Sonst kannst du ihn später in `/etc/software-factory/config.json` eintragen.
 
 ## 12. Einstellungen
