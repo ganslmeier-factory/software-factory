@@ -22,6 +22,8 @@ import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from 
 import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, suiteFile, suiteGate, suiteSummary, suiteText, suitesDir, writeSuite, type SuiteState } from "./suite.ts";
 import { history } from "./history.ts";
+import { rollouts } from "./rollouts.ts";
+import { collectSignals, readSignals } from "./signals.ts";
 import { improveDue, inboxRepo, parseRequests, readInbox, reportsDir, saveReport, sendRequests, type ImproveConfig } from "./improve.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
 import { HANDBOOK_MOUNT, companyPrompt, languageOf, syncHandbook, validHandbookRepo } from "./handbook.ts";
@@ -1323,7 +1325,7 @@ async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
   const inbox = await readInbox(inboxGh(repo), repo).then((eintraege) => ({ erreichbar: true, eintraege }))
     .catch((e) => { log("improve:inbox-error", { repo, error: redact(String(e)).slice(0, 300) }); return { erreichbar: false, eintraege: [] }; });
   writeJobFile(join(work, "postfach.json"), JSON.stringify(inbox, null, 2));
-  writeJobFile(join(work, "zahlen.json"), JSON.stringify({ letzteAuswertung: since || null, ...history(rows) }, null, 2));
+  writeJobFile(join(work, "zahlen.json"), JSON.stringify({ letzteAuswertung: since || null, ...history(rows, Date.now(), { signals: readSignals(cfg.dataDir, cfg.repos), rollouts: rollouts() }) }, null, 2));
   const access = await githubAccess(cfg, "sf-improve", cfg.factoryRepo, "improve");
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
@@ -1693,6 +1695,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     } catch (e) { log("nightly:error", { repo, error: String(e) }); }
   } else consoleState.nightlyIssues.delete(repo);
   await syncPreviews(cfg, repo, issues).catch((e) => log("preview:error", { repo, error: String(e) }));
+  // Nur für die Kennzahlen: ein Fehler hält nichts auf, der nächste Durchlauf versucht es wieder
+  await collectSignals(gh, cfg.dataDir, repo).catch((e) => log("signals:error", { repo, error: redact(String(e)).slice(0, 200) }));
 }
 
 // ---------- Volle Testreihe nach Bedarf (Regeln in suite.ts) ----------
