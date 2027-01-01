@@ -31,6 +31,7 @@ import { readSignals, type Signals } from "./signals.ts";
 import { lastReport } from "./improve.ts";
 import { monthlyTokens } from "./usage.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
+import { hostsView, workerJobs } from "./workers.ts";
 import type { ConsoleIssue, NightlyIssue, PlanInfo } from "./main.ts";
 
 export const ROLES: { key: Phase | "improve"; name: string; person: string; what: string }[] = [
@@ -67,7 +68,7 @@ const int = (v: unknown, min: number, max: number) => Number.isInteger(v) && (v 
 export function applyConfigUpdate(current: Record<string, any>, update: Record<string, any>): { config: Record<string, any>; errors: string[] } {
   const next = structuredClone(current);
   const errors: string[] = [];
-  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "rolloutAt", "improveAt", "automation", "leads"]);
+  const known = new Set(["model", "models", "designPhase", "designGate", "maxParallel", "jobTimeoutMinutes", "containerMemory", "pollSeconds", "maxReworks", "rolloutAt", "improveAt", "automation", "leads", "workers"]);
   for (const k of Object.keys(update)) if (!known.has(k)) errors.push(`Feld ${k} kann hier nicht geändert werden`);
 
   if ("model" in update) {
@@ -146,6 +147,16 @@ export function applyConfigUpdate(current: Record<string, any>, update: Record<s
         if (chatUrl && !/^https:\/\/[^\s"'<>]{3,500}$/.test(chatUrl)) { errors.push("Link zum Chat: muss mit https:// beginnen"); continue; }
         next.leads[repo] = { provider: "claude", ...(chatUrl ? { chatUrl } : {}) };
       }
+    }
+  }
+  if ("workers" in update) {
+    // Anlegen, Adresse und Projekte nur auf dem Server (docs/zuarbeiter.md), hier nur An- und Abmelden und die Plätze
+    if (typeof update.workers !== "object" || update.workers === null || Array.isArray(update.workers)) errors.push("Zuarbeiter: ungültig");
+    else for (const [name, u] of Object.entries(update.workers as Record<string, any>)) {
+      const w = (Array.isArray(next.workers) ? next.workers : []).find((x: any) => x?.name === name);
+      if (!w) { errors.push(`Zuarbeiter ${name} ist nicht eingerichtet`); continue; }
+      if (typeof u?.enabled === "boolean") w.enabled = u.enabled; else errors.push(`${name}: Aufträge annehmen ja oder nein`);
+      if (int(u?.slots, 0, 8)) w.slots = u.slots; else errors.push(`Plätze auf ${name}: ganze Zahl von 0 bis 8`);
     }
   }
   if ("rolloutAt" in update) {
@@ -361,11 +372,15 @@ const escHtml = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)
 
 // ---------- Server ----------
 
+/** Plätze, die gerade zur Verfügung stehen, dazu belegte auf einem Rechner, der ausläuft oder weg ist */
+export const totalSlots = (hosts: { state: string; slots: number; used: number }[]) => hosts.reduce((a, h) => a + (h.state === "ready" ? h.slots : h.used), 0);
+
 async function tile(cfg: Config): Promise<TileStatus> {
   let jobs: Awaited<ReturnType<typeof listContainers>> = [];
   try { jobs = (await listContainers()).filter((c) => c.running); } catch {}
+  jobs.push(...workerJobs(cfg));
   const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
-  return tileStatus(cfg.repos, consoleState.plans, jobs, cfg.maxParallel, metrics);
+  return tileStatus(cfg.repos, consoleState.plans, jobs, totalSlots(hostsView(cfg, 0, "")), metrics);
 }
 
 /** Ein laufender Job mit letzten Schritten und geschätztem Fortschritt */
@@ -376,7 +391,7 @@ function runningJob(cfg: Config, j: Awaited<ReturnType<typeof listContainers>>[n
   let lastActivityAt = "";
   try { lastActivityAt = statSync(join(dir, "claude.jsonl")).mtime.toISOString(); } catch {}
   return {
-    repo: j.repo, issue: j.issue, title: issue?.title ?? "", url: issue?.url ?? "",
+    repo: j.repo, issue: j.issue, host: j.host ?? "", away: !!j.away, title: issue?.title ?? "", url: issue?.url ?? "",
     phase: j.phase, mode: j.mode, model: j.model ?? modelFor(cfg, j.phase), agent: j.agent ?? "claude", auth: j.auth ?? "claude",
     step: STEPS[readJobJson(join(dir, "status.json"), 10_000)?.step ?? ""] ?? "",
     startedAt: j.startedAt,
@@ -393,10 +408,12 @@ async function state(cfg: Config) {
   let jobs: Awaited<ReturnType<typeof listContainers>> = [];
   let dockerError = "";
   try { jobs = (await listContainers()).filter((c) => c.running); } catch (e) { dockerError = String(e).slice(0, 200); }
+  const onMaster = jobs.length + consoleState.suites;
+  jobs.push(...workerJobs(cfg));
   const issues = [...consoleState.issues.values()].flat();
   const title = (repo: string, n: number) => issues.find((i) => i.repo === repo && i.number === n);
   const busy = new Set(jobs.map((j) => `${j.repo}#${j.issue}`));
-  const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
+  const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "", machines = hostsView(cfg, onMaster, metrics);
   const durations = phaseDurations(metrics), signals = readSignals(cfg.dataDir, cfg.repos);
   const a = automationOf(cfg), mergeJobs = autoMergeJobs(cfg.dataDir, a.mergeRepos);
   const running = jobs.map((j) => runningJob(cfg, j, title(j.repo, j.issue), durations));
@@ -415,7 +432,8 @@ async function state(cfg: Config) {
     leadName: LEAD_NAME, projects,
     at: new Date().toISOString(),
     lastTickAt: consoleState.lastTickAt, lastError: consoleState.lastError || dockerError,
-    slots: { total: cfg.maxParallel, used: jobs.length + consoleState.suites },
+    slots: { total: totalSlots(machines), used: jobs.length + consoleState.suites },
+    hosts: machines,
     running,
     issues: issues.filter((i) => !busy.has(`${i.repo}#${i.number}`))
       .map((i) => ({ ...i, stageName: stageName(i), human: STUCK.has(i.stage) })),

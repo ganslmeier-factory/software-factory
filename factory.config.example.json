@@ -4,6 +4,7 @@
   ],
   "label": "factory",
   "maxParallel": 2,
+  "workers": [],
   "model": "opus",
   "models": {
     "check": "sonnet",

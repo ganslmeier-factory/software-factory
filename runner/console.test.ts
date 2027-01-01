@@ -44,6 +44,16 @@ test("Konsole: ungültige oder fremde Felder werden abgelehnt", () => {
   assert.equal(errors.length, 7, errors.join("\n"));
 });
 
+test("Konsole: Zuarbeiter nur an- und abmelden und Plätze, nichts anlegen oder umleiten", () => {
+  const cur = { ...base, workers: [{ name: "TAROX", host: "ssh://f@tarox", slots: 2, repos: ["a/b"] }] };
+  const ok = applyConfigUpdate(cur, { workers: { TAROX: { enabled: false, slots: 3, host: "ssh://fremd", repos: ["x/y"] } } });
+  assert.deepEqual(ok.errors, []);
+  assert.deepEqual(ok.config.workers, [{ name: "TAROX", host: "ssh://f@tarox", slots: 3, repos: ["a/b"], enabled: false }]);
+  assert.equal(applyConfigUpdate(cur, { workers: { Neu: { enabled: true, slots: 1 } } }).errors.length, 1);
+  assert.equal(applyConfigUpdate(cur, { workers: { TAROX: { enabled: true, slots: 99 } } }).errors.length, 1);
+  assert.equal(applyConfigUpdate(cur, { workers: [] }).errors.length, 1);
+});
+
 test("Konsole: Passwörter werden nie angezeigt", () => {
   const p = publicConfig(base);
   assert.equal(p.preview.password, "***");

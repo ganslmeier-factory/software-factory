@@ -26,6 +26,10 @@ import { rollouts } from "./rollouts.ts";
 import { collectSignals, readSignals } from "./signals.ts";
 import { improveDue, inboxRepo, parseRequests, readInbox, reportsDir, saveReport, sendRequests, type ImproveConfig } from "./improve.ts";
 import { SPEC_DIRS, SPEC_DIR_RE } from "./specdir.ts";
+import {
+  beat, collectFinal, containerOf, dropJob, findPlace, forgetHome, killOnWorker, pushTokens, runOnWorker, syncWorkers, freeOn, workerJobs, workerLock, workersOf,
+  type Place, type WorkerConfig,
+} from "./workers.ts";
 import { HANDBOOK_MOUNT, companyPrompt, languageOf, syncHandbook, validHandbookRepo } from "./handbook.ts";
 import {
   CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
@@ -80,6 +84,8 @@ export type Config = {
   githubApp?: GithubApp;
   /** OpenAI über Codex CLI: Reserve-Schlüssel, Monatsgrenze, gleichzeitige Läufe (siehe openai.ts). models.<rolle> = "openai:sol" */
   openai?: OpenAIConfig;
+  /** Weitere Rechner, die bei vollen Plätzen Jobs übernehmen (siehe workers.ts und docs/zuarbeiter.md). Vorgabe: keine */
+  workers?: WorkerConfig[];
 };
 
 type Comment = { author: { login: string } | null; body: string; createdAt: string };
@@ -88,7 +94,11 @@ export type Container = { name: string; repo: string; issue: number; phase: Phas
   /** codex = OpenAI-Modell über Codex CLI, sonst Claude Code. auth: plus, key oder claude */
   agent?: string; auth?: string;
   /** safety = Wiederholung mit Claude nach einer Sicherheitssperre von OpenAI */
-  fallback?: string };
+  fallback?: string;
+  /** Zuarbeiter, auf dem der Lauf ist. Fehlt beim Master. away = gerade nicht erreichbar, lost = Grund, warum er als verloren gilt */
+  host?: string; away?: boolean; lost?: string;
+  /** Vom Kernel beendet, weil der Arbeitsspeicher nicht reichte */
+  oom?: boolean };
 export type Phase = "spec" | "check" | "design" | "build" | "accept";
 /** merge = Standard-Branch ohne Agent hereinholen und prüfen, conflict = ein Agent löst nur den Konflikt (siehe finishMerge) */
 type Mode = "new" | "answer" | "change-request" | "retry" | "rework" | "merge" | "conflict";
@@ -194,7 +204,7 @@ export function loadConfig(path = CONFIG_PATH): Config {
   };
 }
 
-async function run(cmd: string[], opts: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
+export async function run(cmd: string[], opts: { input?: string; env?: Record<string, string>; timeoutMs?: number } = {}): Promise<string> {
   const proc = Bun.spawn(cmd, {
     stdin: opts.input !== undefined ? new Blob([opts.input]) : "ignore",
     stdout: "pipe", stderr: "pipe",
@@ -264,10 +274,12 @@ export function readJobBytes(path: string, maxBytes: number): Buffer | null {
 }
 
 /** Legt eine Datei neu an (ein vorhandener Link wird entfernt, nicht verfolgt) und übergibt sie dem Container-Nutzer. */
-export function writeJobFile(path: string, content: string, uid = CONTAINER_UID, gid = uid) {
+export function writeJobFile(path: string, content: string | Uint8Array, uid = CONTAINER_UID, gid = uid) {
   rmSync(path, { force: true });
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-  try { writeSync(fd, content); fchownSync(fd, uid, gid); } finally { closeSync(fd); }
+  // writeSync schreibt womöglich nur einen Teil
+  const data = typeof content === "string" ? Buffer.from(content) : content;
+  try { for (let off = 0; off < data.length;) off += writeSync(fd, data, off); fchownSync(fd, uid, gid); } finally { closeSync(fd); }
 }
 
 export const readJobJson = (path: string, maxBytes = 200_000): any => {
@@ -316,7 +328,9 @@ export function redact(text: string, secrets = repoSecrets()): string {
 type IssueState = { lostRetries?: number;
   /** Lauf brach ohne Ergebnis ab (interrupted): next = startet beim nächsten Durchlauf neu, used = das war der eine Neustart.
    *  runStart = Beginn des abgebrochenen Laufs: Kommentare von danach kennt er nicht */
-  interrupted?: "next" | "used"; runStart?: string; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
+  interrupted?: "next" | "used"; runStart?: string;
+  /** Der Zuarbeiter dieses Namens hat den Lauf verloren (Rechner aus, Verbindung weg). Startet woanders neu, ohne einen Versuch zu verbrauchen */
+  hostLost?: string; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
   /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
   agentSwitches?: number;
   /** OpenAI hat die Station als Sicherheitsrisiko gesperrt: Sie läuft als Nächstes einmal mit Claude (safetyFallback).
@@ -508,7 +522,7 @@ async function syncBoard(cfg: Config, url: string, status: string, step?: string
 
 const containerName = (repo: string, n: number) => `sf-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${n}`;
 export const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${repo.replace("/", "__")}__${n}`);
-const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
+export const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
 /**
  * Testsperre: eine Datei für alle Jobs, nur lesbar eingebunden. factory-verify und die volle Testreihe sperren sie mit flock,
  * damit auf dem Server immer nur einer testet. Der Kernel gibt sie frei, sobald der Prozess endet, auch nach docker kill.
@@ -522,23 +536,11 @@ export function lockMount(cfg: Config): string[] {
 }
 const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g"];
 
+/** Nur der Master. Läufe auf Zuarbeitern liefert workers.ts */
 export async function listContainers(): Promise<Container[]> {
   const names = (await docker(["ps", "-a", "--filter", "label=software-factory=1", "--format", "{{.Names}}"])).split("\n").filter(Boolean);
   const result: Container[] = [];
-  for (const name of names) {
-    const info = JSON.parse(await docker(["inspect", name]))[0];
-    result.push({
-      name, repo: info.Config.Labels["sf.repo"], issue: Number(info.Config.Labels["sf.issue"]),
-      phase: (info.Config.Labels["sf.phase"] ?? "build") as Phase,
-      mode: info.Config.Labels["sf.mode"] ?? "new",
-      model: info.Config.Labels["sf.model"],
-      auto: info.Config.Labels["sf.auto"] === "1",
-      agent: info.Config.Labels["sf.agent"] ?? "claude", auth: info.Config.Labels["sf.auth"] ?? "claude",
-      ...(info.Config.Labels["sf.fallback"] ? { fallback: info.Config.Labels["sf.fallback"] } : {}),
-      finishedAt: info.State.FinishedAt,
-      running: info.State.Running, startedAt: info.State.StartedAt, exitCode: info.State.ExitCode,
-    });
-  }
+  for (const name of names) result.push({ ...containerOf(JSON.parse(await docker(["inspect", name]))[0]), name });
   return result;
 }
 
@@ -665,6 +667,13 @@ const stationFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, rep
  */
 const verifiedFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, repo, n).replace(/\.json$/, ".verify");
 
+/** Macht dieser Lauf in seinem Arbeitsordner weiter? */
+function continues(cfg: Config, repo: string, n: number, phase: Phase, mode: string, keep = false): boolean {
+  let last = "";
+  try { last = readFileSync(stationFile(cfg, repo, n), "utf8"); } catch {}
+  return last === phase && (mode === "retry" || mode === "answer" || keep) && phase !== "accept";
+}
+
 /**
  * Arbeitsordner für einen Lauf. Jede Station beginnt leer und holt das Repo frisch von GitHub, damit keine der nächsten etwas
  * unterschieben kann (auch nicht im .git-Ordner, etwa als Hook). Nur wer an der eigenen Arbeit weitermacht, nach einer Antwort
@@ -672,16 +681,27 @@ const verifiedFile = (cfg: Config, repo: string, n: number) => stateFile(cfg, re
  */
 export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, mode: string, uid = CONTAINER_UID, keep = false): string {
   const dir = jobDir(cfg, repo, n), file = stationFile(cfg, repo, n), station = mode === "merge" ? "merge" : phase;
-  let last = "";
-  try { last = readFileSync(file, "utf8"); } catch {}
-  const resume = last === phase && (mode === "retry" || mode === "answer" || keep) && phase !== "accept";
-  if (!resume) rmSync(dir, { recursive: true, force: true });
+  if (!continues(cfg, repo, n, phase, mode, keep)) rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   chownSync(dir, uid, uid);
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(file, station);
   return dir;
 }
+
+/** Wo der nächste Lauf dieser Aufgabe Platz hat, null = warten */
+async function placeFor(cfg: Config, repo: string, issue: number, phase: Phase, mode: string, agent: string, free: number): Promise<Place | null> {
+  const name = containerName(repo, issue);
+  return findPlace(cfg, {
+    container: name, repo,
+    // Ohne GitHub App bekäme der Job den persönlichen Zugang des Menschen. Die Anmeldung von OpenAI bleibt ebenfalls auf dem Master.
+    allowed: asApp(repo) && agent !== "codex", testAccess: repoEnvArgs(repo, phase).length > 0,
+    continues: continues(cfg, repo, issue, phase, mode, isResumable(cfg, repo, issue, phase, mode)), avoid: getState(cfg, repo, issue).hostLost,
+  }, free, () => imageFor(cfg, repo, branchFor(issue, phase)), log);
+}
+/** Hat der abgebrochene Lauf schon einen Bau gemeldet? Dann fehlen nur die Pflicht-Checks. */
+const isResumable = (cfg: Config, repo: string, issue: number, phase: Phase, mode: string) =>
+  phase === "build" && mode !== "merge" && !!readJobJson(join(jobDir(cfg, repo, issue), "built.json"), 50_000)?.sha;
 
 /** Status eines Issues, solange die Station läuft */
 const RUNNING: Record<Phase, string> = { spec: "spec", check: "checking", design: "designing", build: "working", accept: "accepting" };
@@ -700,16 +720,21 @@ function agentArgs(cfg: Config, name: string, choice: AgentChoice): { args: stri
 
 /**
  * opts.auto = Lauf zählt für die Bremsen; opts.noQuestions = Rolle arbeitet ohne Rückfrage; opts.choice = schon gewählter Agent;
+ * opts.place = Zuarbeiter und dessen Image, sonst läuft der Job auf dem Master;
  * opts.resume = Neustart nach einem Abbruch: Ein schon gemeldeter Bau (built.json) wird nur noch geprüft, nicht neu gebaut
  */
 async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mode: Mode, prUrl?: string, extra?: string,
-  opts: { auto?: boolean; noQuestions?: boolean; choice?: AgentChoice; resume?: boolean } = {}) {
+  opts: { auto?: boolean; noQuestions?: boolean; choice?: AgentChoice; resume?: boolean; place?: Place } = {}) {
   const name = containerName(repo, issue.number);
-  const resumeBuilt = !!opts.resume && phase === "build" && mode !== "merge" && !!readJobJson(join(jobDir(cfg, repo, issue.number), "built.json"), 50_000)?.sha;
+  const resumeBuilt = !!opts.resume && isResumable(cfg, repo, issue.number, phase, mode), worker = opts.place?.worker;
+  const keep = continues(cfg, repo, issue.number, phase, mode, resumeBuilt);
   const dir = stationDir(cfg, repo, issue.number, phase, mode, CONTAINER_UID, resumeBuilt);
   // verify.json bleibt, wo die Station weitermacht: Auf demselben Commit laufen grüne Checks nicht noch einmal
   // Ausgaben des vorigen Laufs weg: Bricht dieser vor dem Agenten ab, stünden sie sonst als seine da
-  for (const f of ["status.json", "waiting.json", "queue.json", "claude.jsonl", "claude.err", ...(resumeBuilt ? [] : ["built.json"])]) rmSync(join(dir, f), { force: true });
+  const stale = ["status.json", "waiting.json", "queue.json", "claude.jsonl", "claude.err", ...(resumeBuilt ? [] : ["built.json"])];
+  for (const f of stale) rmSync(join(dir, f), { force: true });
+  // Nach einem Lauf auf einem Zuarbeiter liegen vom Repo nur einzelne Dateien hier, das Klonen braucht einen leeren Ordner
+  if (!existsSync(join(dir, "repo", ".git"))) rmSync(join(dir, "repo"), { recursive: true, force: true });
   if (phase === "accept") {
     const v = readJobFile(verifiedFile(cfg, repo, issue.number), 200_000);
     if (v) writeJobFile(join(dir, "verify.json"), v);
@@ -735,8 +760,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const choice = opts.choice ?? pickAgent(cfg, phase);
   if (choice.note) log("openai:note", { repo, issue: issue.number, phase, wanted: modelFor(cfg, phase), agent: choice.agent, auth: choice.auth, note: choice.note });
   const agent = mode === "merge" ? { args: [], env: {} } : agentArgs(cfg, name, choice); // ohne Agent braucht der Container keine Anmeldung
-  await docker(["rm", "-f", name]).catch(() => {});
-  await docker([
+  const args = [
     "run", "-d", "--name", name,
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`, "--label", `sf.model=${choice.model}`,
     "--label", `sf.auto=${opts.auto ? 1 : 0}`, "--label", `sf.agent=${choice.agent}`, "--label", `sf.auth=${choice.auth}`,
@@ -747,10 +771,20 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "-e", `MODEL=${choice.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     ...access.args, ...agent.args, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
     ...repoEnvArgs(repo, phase), // "-e" hat Vorrang, die Datei kann die Werte oben nicht überschreiben
-    "-v", `${dir}:/work`, ...scenarioMount, ...(handbook ? ["-v", `${handbook}:${HANDBOOK_MOUNT}:ro`] : []), ...(phase === "build" || phase === "accept" ? lockMount(cfg) : []),
-    await imageFor(cfg, repo, branchFor(issue.number, phase)),
-  ], { ...access.env, ...agent.env });
-  log("job:started", { repo, issue: issue.number, phase, mode, model: choice.model, agent: choice.agent, auth: choice.auth, container: name, auto: !!opts.auto, noQuestions: !!opts.noQuestions, ...(resumeBuilt ? { resumeBuilt } : {}) });
+    "-v", `${dir}:/work`, ...scenarioMount, ...(handbook ? ["-v", `${handbook}:${HANDBOOK_MOUNT}:ro`] : []), ...(phase === "build" || phase === "accept" ? worker ? workerLock : lockMount(cfg) : []),
+  ];
+  const env = { ...access.env, ...agent.env };
+  if (worker) {
+    const now = new Date().toISOString();
+    await runOnWorker(cfg, worker, { name, repo, issue: issue.number, phase, mode, model: choice.model, auto: !!opts.auto, agent: choice.agent, auth: choice.auth,
+      ...(choice.fallback ? { fallback: choice.fallback } : {}), running: true, startedAt: now, finishedAt: now, exitCode: 0 }, args, env, opts.place!.image!, { keep, stale });
+  } else {
+    forgetHome(cfg, name);
+    const image = await imageFor(cfg, repo, branchFor(issue.number, phase));
+    await docker(["rm", "-f", name]).catch(() => {});
+    await docker([...args, image], env);
+  }
+  log("job:started", { repo, issue: issue.number, phase, mode, model: choice.model, agent: choice.agent, auth: choice.auth, container: name, ...(worker ? { worker: worker.name } : {}), auto: !!opts.auto, noQuestions: !!opts.noQuestions, ...(resumeBuilt ? { resumeBuilt } : {}) });
 }
 
 /** Nach dem Architektur-Lauf: Ist der gemeldete Stand gepusht? Liefert den Commit oder einen Grund. */
@@ -921,12 +955,55 @@ async function finishMerge(cfg: Config, c: Container, reason: string | undefined
       `Die Pflicht-Checks sind grün auf \`${done.head.slice(0, 7)}\`. Abgenommen wurde \`${s.acceptedSha!.slice(0, 7)}\`, eine zweite Abnahme gab es nicht.`)
       .catch((e) => log("merge:comment-error", { repo: c.repo, issue: c.issue, error: String(e).slice(0, 200) }));
   }
-  await docker(["rm", "-f", c.name]).catch(() => {});
+  await removeJob(cfg, c);
 }
 
 const STATION_NAMES: Record<Phase, string> = { spec: "Spec", check: "Prüfung", design: "Architektur", build: "Umsetzung", accept: "Abnahme" };
 
+/** Womit eine Station ordentlich endet */
+const END_STATES: Record<Phase, string[]> = {
+  spec: ["spec_review", "question", "failed"],
+  check: ["approved", "question", "rejected", "failed"],
+  design: ["design_review", "designed", "question", "failed"],
+  build: ["accepting", "question", "failed"],
+  accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
+};
+
+/** Container eines ausgewerteten Laufs entfernen, auf dem Master oder auf seinem Zuarbeiter */
+const removeJob = (cfg: Config, c: Container) => c.host ? dropJob(cfg, c) : docker(["rm", "-f", c.name]).then(() => {}, () => {});
+const killJob = (cfg: Config, c: Container) => (c.host ? killOnWorker(cfg, c) : docker(["kill", c.name])).then(() => {}, () => {});
+
+/**
+ * Endete ein Lauf auf einem Zuarbeiter, weil dort der Rechner ausging, Docker neu startete oder der Master zu lange weg war?
+ * Solche Läufe haben kein Ergebnis und einen Exit-Code. Zu wenig Speicher zählt nicht dazu: Das träfe sie auf dem Master genauso.
+ */
+function hostGone(cfg: Config, c: Container): boolean {
+  const dir = jobDir(cfg, c.repo, c.issue), status = readJobJson(join(dir, "status.json"))?.status;
+  if (c.oom || (c.exitCode === 0 && Date.parse(c.startedAt) > 0)) return false;
+  if (c.mode === "merge") return !["merged", "conflict"].includes(status);
+  const last = (readJobFile(join(dir, "claude.jsonl"), 500_000) ?? "").trim().split("\n").pop() ?? "";
+  try { if (JSON.parse(last).type === "result") return false; } catch {}
+  return !END_STATES[c.phase].includes(status);
+}
+
+/** Ein Zuarbeiter hat den Lauf verloren: Er startet beim nächsten Durchlauf auf einem anderen Rechner neu und verbraucht keinen Versuch. */
+async function hostLost(cfg: Config, c: Container, why: string) {
+  const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+  await setStage(c.repo, issue, RUNNING[c.phase]);
+  const s = getState(cfg, c.repo, c.issue);
+  setState(cfg, c.repo, c.issue, { ...s, hostLost: c.host, runStart: c.startedAt, ...(c.mode === "merge" ? { merges: Math.max(0, (s.merges ?? 1) - 1) } : {}) });
+  const seconds = Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000);
+  appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({ t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.mode === "merge" ? "merge" : c.phase, mode: c.mode,
+    status: "host-lost", exitCode: c.exitCode, seconds: seconds > 0 ? seconds : null, host: c.host, costUsd: null, model: c.model ?? null, auto: !!c.auto }) + "\n");
+  log("job:host-lost", { repo: c.repo, issue: c.issue, phase: c.phase, worker: c.host, reason: why });
+  await dropJob(cfg, c, false);
+}
+
 async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
+  if (c.host) {
+    await collectFinal(cfg, c);
+    if (!reason && hostGone(cfg, c)) return hostLost(cfg, c, `Der Lauf endete ohne Ergebnis (Exit-Code ${c.exitCode}).`);
+  }
   if (c.mode === "merge") return finishMerge(cfg, c, reason, stoppedByHuman);
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
@@ -934,15 +1011,8 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   const tail = readJobFile(join(dir, "claude.jsonl"), 500_000) ?? "";
   try { result = JSON.parse(tail.trim().split("\n").pop() ?? ""); } catch {}
 
-  const endStates: Record<Phase, string[]> = {
-    spec: ["spec_review", "question", "failed"],
-    check: ["approved", "question", "rejected", "failed"],
-    design: ["design_review", "designed", "question", "failed"],
-    build: ["accepting", "question", "failed"],
-    accept: ["review", "working", "question", "failed"], // working = Rückgabe an die Entwicklung
-  };
   let problem = reason ?? null;
-  const silent = !problem && !(status.status && endStates[c.phase].includes(status.status));
+  const silent = !problem && !(status.status && END_STATES[c.phase].includes(status.status));
   // Stirbt Docker oder der Runner zwischen Anlegen und Start, bleibt ein Container ohne Startzeit (Jahr 1) und mit Exit-Code 0 zurück
   const neverStarted = !(Date.parse(c.startedAt) > 0);
   if (silent) problem = neverStarted ? "Der Container wurde angelegt, aber nie gestartet." : `Der Lauf hat kein Ergebnis gemeldet (Exit-Code ${c.exitCode}${c.exitCode === 137 ? ", von außen beendet oder Arbeitsspeicher voll" : ""}).`;
@@ -1040,7 +1110,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   const seconds = Math.max(0, Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000));
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({
     t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode,
-    status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null,
+    status: metricStatus, exitCode: c.exitCode, seconds: Number.isFinite(seconds) ? seconds : null, ...(c.host ? { host: c.host } : {}),
     ...(waitedMinutes(dir) > 0 ? { checkSeconds: Math.round(waitedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}),
     ...(queuedMinutes(dir) > 0 ? { queueSeconds: Math.round(queuedMinutes(dir, Date.parse(c.finishedAt)) * 60) } : {}), // in checkSeconds enthalten
     turns: result.num_turns ?? null, costUsd: result.total_cost_usd ?? null, model: c.model ?? modelFor(cfg, c.phase), auto: !!c.auto,
@@ -1059,7 +1129,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   if (switchAgent || limited || safetyRetry) {
     const s = getState(cfg, c.repo, c.issue);
     if (s.interrupted === "used") setState(cfg, c.repo, c.issue, { ...s, interrupted: "next", runStart: c.startedAt });
-    await docker(["rm", "-f", c.name]).catch(() => {});
+    await removeJob(cfg, c);
     return;
   }
 
@@ -1068,7 +1138,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
     await setStage(c.repo, issue, RUNNING[c.phase]);
     setState(cfg, c.repo, c.issue, { ...getState(cfg, c.repo, c.issue), interrupted: "next", runStart: c.startedAt, autoRetries: AUTO_RETRIES });
-    await docker(["rm", "-f", c.name]).catch(() => {});
+    await removeJob(cfg, c);
     return;
   }
 
@@ -1095,7 +1165,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
       `_Schreib einen Kommentar mit einem Hinweis, dann versucht die Factory es erneut._`);
   }
-  await docker(["rm", "-f", c.name]).catch(() => {});
+  await removeJob(cfg, c);
 }
 
 // ---------- Vorschau pro Pull Request (optional) ----------
@@ -1342,6 +1412,7 @@ async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
 /** Ein Lauf ging verloren (z. B. Server-Neustart): einmal automatisch neu starten, danach entscheidet der Mensch. */
 async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean> {
   const s = getState(cfg, repo, issue.number);
+  if (s.hostLost) return true; // lag am Zuarbeiter, zählt nicht als Versuch
   if (s.interrupted === "next") return true; // schon gezählt, siehe finish()
   if ((s.lostRetries ?? 0) < 1 && !s.interrupted) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
@@ -1399,7 +1470,9 @@ async function autoMerge(cfg: Config, repo: string, issue: Issue): Promise<{ mer
 /** Automatik-Stand für einen Durchlauf: Einstellungen, Verbrauch der letzten 24 Stunden und Pausen */
 type Night = { a: Automation; usage: { runs: number; costUsd: number }; running: number; blocked: string; limits: ClaudeLimits };
 
-async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number }, night: Night) {
+async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number; codex: number; blocked?: boolean }, night: Night) {
+  // Irgendwo ein Platz frei? Ob der Job dorthin darf, klärt placeFor
+  const anyFree = () => !slots.blocked && (slots.free > 0 || workersOf(cfg).workers.some((w) => freeOn(cfg, w) > 0));
   let issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
     "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
   const openNumbers = new Set(issues.map((i) => i.number));
@@ -1420,8 +1493,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   // Label entfernt oder Issue geschlossen → laufenden Job stoppen und als beendet erfassen
   for (const c of containers.filter((c) => c.repo === repo && !openNumbers.has(c.issue))) {
     log("job:stopped", { repo, issue: c.issue, reason: "Label entfernt oder Issue geschlossen" });
-    await docker(["kill", c.name]).catch(() => {});
-    await docker(["rm", "-f", c.name]).catch(() => {});
+    if (c.host) { await dropJob(cfg, c, false); continue; }
+    await killJob(cfg, c);
+    await removeJob(cfg, c);
     if (c.agent === "codex") { try { takeBackLogin(cfg.dataDir, c.name); } catch {} slots.codex--; }
     slots.free++;
   }
@@ -1453,6 +1527,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       await setStage(repo, issue, "done");
       await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
+      forgetHome(cfg, containerName(repo, issue.number));
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
       rmSync(stationFile(cfg, repo, issue.number), { force: true });
@@ -1569,7 +1644,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     else if (answered && current === "rejected") { phase = "check"; mode = "answer"; }
     else if (answered && current === "failed") { phase = (marker?.phase as Phase) ?? "build"; mode = "retry"; }
     else if (current === "failed" && auto((marker?.phase as Phase) ?? "build")
-      && (getState(cfg, repo, issue.number).autoRetries ?? 0) < AUTO_RETRIES && slots.free > 0) {
+      && (getState(cfg, repo, issue.number).autoRetries ?? 0) < AUTO_RETRIES && anyFree()) {
       // Automatik: einmal von selbst neu versuchen, danach entscheidet der Mensch
       phase = (marker?.phase as Phase) ?? "build"; mode = "retry";
     }
@@ -1588,14 +1663,16 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     }
     if (!phase) continue;
     // Ein gemeinsamer Platz-Pool für alle Phasen. Ohne freien Platz bleibt das Issue in seinem Status und kommt beim nächsten Durchlauf dran.
-    if (slots.free <= 0) continue;
+    if (!anyFree()) continue;
     if (night.a.paused) continue;
     // Ohne Agent: braucht einen Platz, aber weder Kontingent noch Budget
     if (mode === "merge") {
-      const s = getState(cfg, repo, issue.number);
+      const place = await placeFor(cfg, repo, issue.number, "build", mode, "claude", slots.free);
+      if (!place) continue;
+      const { hostLost: _h, ...s } = getState(cfg, repo, issue.number);
       setState(cfg, repo, issue.number, { ...s, merging: "auto", merges: (s.merges ?? 0) + 1 });
-      await launch(cfg, repo, issue, "build", "merge", prUrl, undefined, { choice: { agent: "claude", model: "ohne", auth: "claude" } });
-      slots.free--;
+      await launch(cfg, repo, issue, "build", "merge", prUrl, undefined, { choice: { agent: "claude", model: "ohne", auth: "claude" }, place });
+      if (!place.worker) slots.free--;
       continue;
     }
     // Ein Fehlschlag beim Lösen eines Konflikts geht dort weiter, nicht als neuer Bau
@@ -1616,7 +1693,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     // Vor einem Abnahme-Schritt läuft die volle Testreihe
     if (phase === "check" && current === "new" && suite && isAcceptanceStep(stepOf(plan.plan, issue.number, consoleState.openIssues.get(repo)))) {
       const gate = suiteGate(readSuite(cfg.dataDir, repo), suite.head, issue.number, (n) => !!consoleState.openIssues.get(repo)?.some((i) => i.number === n));
-      if (gate === "run") {
+      if (gate === "run" && slots.free > 0) { // die Testreihe läuft nur auf dem Master
         try { await startSuite(cfg, repo, suite.command, issue.number); slots.free--; }
         catch (e) { log("suite:error", { repo, issue: issue.number, error: String(e).slice(0, 300) }); }
       }
@@ -1637,6 +1714,8 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     // Claude-Kontingent leer: warten. Aufgaben, deren Phase ein anderes Modell nutzt, laufen weiter.
     const limit = choice.agent === "claude" ? limitFor(night.limits, choice.model) : undefined;
     if (limit) { night.blocked ||= limitText(limit); continue; }
+    const place = await placeFor(cfg, repo, issue.number, phase, mode, choice.agent, slots.free);
+    if (!place) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
     if (current === "failed" && !answered) {
       const s = getState(cfg, repo, issue.number);
@@ -1644,14 +1723,14 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       log("auto:retry", { repo, issue: issue.number, phase });
     }
     // Neustart nach einem Abbruch. Hat seit dem Beginn des Laufs ein Mensch geschrieben, fängt der Agent mit dem Kommentar an, statt nur zu prüfen.
-    const before = getState(cfg, repo, issue.number), resume = before.interrupted === "next";
+    const before = getState(cfg, repo, issue.number), resume = before.interrupted === "next" || !!before.hostLost;
     const unread = resume && humanCommentsSinceFactory(cfg, issue).some((c) => !(Date.parse(c.createdAt) <= Date.parse(before.runStart ?? "")));
-    if (resume) setState(cfg, repo, issue.number, { ...before, interrupted: "used" });
+    if (resume) { const { hostLost: _h, ...rest } = before; setState(cfg, repo, issue.number, { ...rest, ...(before.interrupted === "next" ? { interrupted: "used" as const } : {}) }); }
     else if (current === "failed" && answered) {
       const { interrupted: _i, lostRetries: _l, ...rest } = before; // vom Menschen neu gestartet: neuer Lauf, neuer Versuch
       setState(cfg, repo, issue.number, rest);
     }
-    const opts = { auto: autoRun, noQuestions: auto(phase), choice, resume: resume && !unread };
+    const opts = { auto: autoRun, noQuestions: auto(phase), choice, resume: resume && !unread, place };
 
     if (phase === "accept") {
       if (!prUrl) prUrl = (await findPr(repo, issue.number, "open"))?.url;
@@ -1667,7 +1746,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       await launch(cfg, repo, issue, phase, mode, prUrl, mode === "conflict" && s.mergeNote ? `Ergebnis des Versuchs ohne Agent: ${s.mergeNote}` : undefined, opts);
     }
     if (safety) { const s = getState(cfg, repo, issue.number); delete s.safetyRetry; setState(cfg, repo, issue.number, s); }
-    slots.free--;
+    if (!place.worker) slots.free--;
     if (choice.agent === "codex") slots.codex++;
     if (autoRun) night.running++;
   }
@@ -1840,37 +1919,41 @@ const pickLuna = (cfg: Config) => {
 };
 
 async function tick(cfg: Config) {
-  let containers = await listContainers();
   const a = automationOf(cfg);
+  let containers = [...await listContainers(), ...await syncWorkers(cfg, log)];
 
   // Not-Aus aus der Konsole: laufende Agent-Läufe sofort abbrechen, nichts Neues starten
   if (a.paused) {
-    for (const c of containers.filter((c) => c.running)) {
+    for (const c of containers.filter((c) => c.running && !c.away && !c.lost)) {
       log("job:stopped", { repo: c.repo, issue: c.issue, reason: "Not-Aus" });
-      await docker(["kill", c.name]).catch(() => {});
+      await killJob(cfg, c);
       await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, "Not-Aus in der Konsole.", true)
         .catch((e) => log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) }));
     }
-    containers = await listContainers();
+    containers = [...await listContainers(), ...workerJobs(cfg)];
   }
 
   // 1. Beendete Container auswerten, zu lange laufende stoppen und als Fehlschlag erfassen
   for (const c of containers) {
     try {
+      if (c.lost) { await hostLost(cfg, c, c.lost); continue; }
+      if (c.away) continue; // läuft vielleicht noch, siehe workers.ts
       if (!c.running) { await finish(cfg, c); continue; }
       const minutes = (Date.now() - Date.parse(c.startedAt)) / 60000;
       const waited = c.mode === "merge" ? minutes : waitedMinutes(jobDir(cfg, c.repo, c.issue));
       const over = overTime(minutes, waited, cfg.jobTimeoutMinutes, queuedMinutes(jobDir(cfg, c.repo, c.issue)));
       if (over) {
         log("job:timeout", { repo: c.repo, issue: c.issue, minutes: Math.round(minutes), checks: Math.round(waited) });
-        await docker(["kill", c.name]).catch(() => {});
+        await killJob(cfg, c);
         await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, over);
       }
     } catch (e) {
       log("finish:error", { repo: c.repo, issue: c.issue, error: String(e) });
     }
   }
-  containers = (await listContainers()).filter((c) => c.running);
+  // Was auf einem Zuarbeiter noch nicht ausgewertet ist, gilt weiter als laufend, auch wenn der Rechner gerade weg ist
+  const onMaster = (await listContainers()).filter((c) => c.running);
+  containers = [...onMaster, ...workerJobs(cfg)];
   const improving = await improveRunning(cfg);
   const suites = await syncSuites(cfg, a.paused).catch((e) => { log("suite:error", { error: String(e).slice(0, 300) }); return 0; });
   consoleState.suites = suites;
@@ -1878,10 +1961,11 @@ async function tick(cfg: Config) {
     await APP.refresh().catch((e) => log("github-app:refresh-error", { error: String(e).slice(0, 300) }));
     await renewTokens(APP, cfg.dataDir, [...containers.map((c) => c.name), ...(improving ? ["sf-improve"] : [])],
       (name, e) => log("github-app:token-error", { container: name, error: String(e).slice(0, 300) }));
+    await pushTokens(cfg, containers, (name, e) => log("github-app:token-error", { container: name, error: String(e).slice(0, 300) }));
   }
   // Neue Version wartet: nichts Neues starten, damit scripts/auto-rollout.sh zum Zug kommt
   const draining = rolloutPending(cfg.dataDir), limits = readLimits(cfg.dataDir);
-  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - containers.length - suites - (improving ? 1 : 0), codex: containers.filter((c) => c.agent === "codex").length };
+  const slots = { free: a.paused || draining ? 0 : cfg.maxParallel - onMaster.length - suites - (improving ? 1 : 0), blocked: a.paused || draining, codex: containers.filter((c) => c.agent === "codex").length };
   await maintainOpenAI(cfg).catch((e) => log("openai:maintain-error", { error: String(e).slice(0, 300) }));
   const night: Night = {
     a, running: containers.filter((c) => c.auto).length, blocked: a.paused ? "Not-Aus aktiv" : draining ? ROLLOUT_TEXT : "", limits,
@@ -1944,6 +2028,8 @@ async function main() {
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
     console: cfg.console?.password ? `Port ${cfg.console.port ?? 8088}` : "aus", containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, models: cfg.models ?? {}, designPhase: cfg.designPhase !== false, designGate: cfg.designGate ?? "spec", workflow: cfg.workflow,
   });
+  // Eigener Takt: Ein Durchlauf kann lange dauern, und ohne Lebenszeichen beenden sich Jobs auf Zuarbeitern
+  if (!once) setInterval(() => { beat(cfg).catch((e) => log("worker:beat-error", { error: String(e).slice(0, 200) })); }, 60_000);
   while (true) {
     try {
       cfg = loadConfig();

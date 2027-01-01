@@ -140,11 +140,13 @@ ${CHART_CSS}
     <div class="grid2">
       <div><label class="f" for="a-runs">Höchstens Läufe in 24 Stunden</label><input type="number" id="a-runs" min="1" max="${MAX_RUNS_PER_DAY}"><p class="hint" id="u-runs"></p></div>
       <div><label class="f" for="a-cost">Kostenbremse in 24 Stunden ($)</label><input type="number" id="a-cost" min="1" max="1000" step="1"><p class="hint" id="u-cost"></p></div>
-      <div><label class="f" for="f-par">Gleichzeitige Läufe</label><input type="number" id="f-par" min="1" max="8"><p class="hint">Je Lauf bis zu <span id="u-mem">3g</span> Speicher. Mehr als 2 erst mit mehr Speicher im Server.</p></div>
+      <div><label class="f" for="f-par">Gleichzeitige Läufe auf dem Master</label><input type="number" id="f-par" min="1" max="8"><p class="hint">Je Lauf bis zu <span id="u-mem">3g</span> Speicher. Mehr als 2 erst mit mehr Speicher im Server.</p></div>
     </div>
     <p style="margin:24px 0 0"><label><input type="checkbox" id="a-merge"> <strong style="color:var(--fg1)">Automerge</strong> nach bestandener Abnahme</label></p>
     <p class="hint">Gilt für Projekte und Aufgaben, die unten bzw. am Block auf Automerge stehen. Ohne den Haken mergst du alles selbst.</p>
   </div>
+  <div class="card ox" id="c-hosts" hidden><h2>Rechner</h2><table><thead><tr><th>Rechner</th><th>Plätze</th><th>7 Tage</th><th>Aktiv</th></tr></thead><tbody id="t-hosts"></tbody></table>
+    <p class="hint">Zuerst füllt die Factory die Plätze des Masters, dann die der Zuarbeiter. Vor dem Ausschalten eines Zuarbeiters den Haken entfernen und speichern: Laufendes endet, Neues kommt nicht dazu. Geht er trotzdem mitten im Lauf aus, startet der Lauf auf einem anderen Rechner neu.</p></div>
   <div class="card"><h2>Projekte</h2><table><tbody id="t-repos"></tbody></table>
     <p class="hint">Neues Projekt anbinden: <span class="mono">sudo ./scripts/add-repo.sh &lt;owner/repo&gt;</span> auf dem Server.</p></div>
   <div class="card"><h2>Was die Factory von selbst regelt</h2>
@@ -302,6 +304,14 @@ function render(){const s=STATE,p=project();if(!p)return;const a=s.automation,n=
   $("#c-other").hidden=!other.length;
   $("#t-other").innerHTML=other.map((i)=>'<tr><td>'+link({...i,issue:i.number})+' <span class="muted">'+esc(i.title)+'</span></td><td style="text-align:right"><span class="pill"><span class="dot '+(i.stage==="failed"?"err":i.human?"you":"")+'"></span>'+esc(i.stageName)+'</span></td></tr>').join("");
   renderTree();}
+// Felder mit ungespeicherter Eingabe bleiben stehen, nur der Stand daneben läuft weiter
+function renderHosts(hosts){$("#c-hosts").hidden=hosts.length<2;const box=$("#t-hosts"),names=hosts.map((h)=>h.name).join("|");
+  const DOT={ready:"run",draining:"you",busy:"you",away:"err",off:""};
+  const info=(h)=>'<span class="dot '+DOT[h.state]+'" style="display:inline-block;margin-right:8px"></span><strong style="color:var(--fg1)">'+esc(h.name)+'</strong><div class="muted">'+esc(h.text)+(h.cpus?" · "+h.cpus+" Kerne, "+h.memoryGb+" GB":"")+'</div>';
+  const week=(h)=>h.runs+(h.runs===1?" Lauf, ":" Läufe, ")+String(h.hours).replace(".",",")+" h"+(h.lost?'<div class="muted">'+h.lost+' durch Ausfall verloren</div>':'');
+  if(box.dataset.names!==names){box.dataset.names=names;
+    box.innerHTML=hosts.map((h,i)=>'<tr><td></td><td class="nw"><span></span> von '+(h.worker?'<input type="number" min="0" max="8" style="min-width:72px;width:72px" data-wslots="'+esc(h.name)+'" aria-label="Plätze auf '+esc(h.name)+'" value="'+h.slots+'">':'<span></span>')+'</td><td></td><td>'+(h.worker?'<input type="checkbox" data-worker="'+esc(h.name)+'" aria-label="'+esc(h.name)+' nimmt Aufträge an"'+(h.enabled?" checked":"")+'>':'<span class="muted">immer</span>')+'</td></tr>').join("");}
+  hosts.forEach((h,i)=>{const td=box.rows[i].cells;td[0].innerHTML=info(h);td[1].children[0].textContent=h.used;if(!h.worker)td[1].children[1].textContent=h.slots;td[2].innerHTML=week(h);});}
 async function loadState(){
   try{
     const s=await api("/api/state");STATE=s;
@@ -324,7 +334,7 @@ async function loadState(){
     const ago=(t)=>{if(!t)return "–";const a=Math.max(0,Math.round((Date.now()-Date.parse(t))/1000));return a<90?a+" s":Math.round(a/60)+" min";};
     const openRuns=new Set([...document.querySelectorAll("#t-run details[open]")].map((d)=>d.dataset.key));
     $("#t-run").innerHTML=s.running.length?s.running.map((j)=>{const key=j.repo+"#"+j.issue,a=j.activity||{steps:[]},idle=j.lastActivityAt?(Date.now()-Date.parse(j.lastActivityAt))/60000:0;
-      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+(TEAM[j.phase]&&PHASE[j.phase]?'<strong style="color:var(--fg1)">'+esc(TEAM[j.phase])+'</strong><br>':'')+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+(j.agent==="codex"?' <span class="muted">· '+(j.auth==="key"?"Schlüssel":"Plus")+'</span>':'')+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
+      return '<tr><td><span class="dot run" style="display:inline-block;margin-right:8px"></span>'+link(j)+'<div class="muted">'+esc(j.title)+'</div></td><td>'+(TEAM[j.phase]&&PHASE[j.phase]?'<strong style="color:var(--fg1)">'+esc(TEAM[j.phase])+'</strong><br>':'')+esc(PHASE[j.phase]||j.phase)+(j.progress&&j.progress.tasks&&j.progress.tasks.total?' <span class="muted nw">· Aufgabe '+Math.min(j.progress.tasks.done+1,j.progress.tasks.total)+' von '+j.progress.tasks.total+'</span>':j.step?' <span class="muted">· '+esc(j.step)+'</span>':'')+'</td><td class="prog">'+prog(j.progress)+'</td><td class="mono">'+esc(j.model)+(j.agent==="codex"?' <span class="muted">· '+(j.auth==="key"?"Schlüssel":"Plus")+'</span>':'')+(j.host?'<div class="'+(j.away?"warn":"muted")+'">auf '+esc(j.host)+(j.away?", nicht erreichbar":"")+'</div>':'')+'</td><td class="mono" title="Start '+esc(clock(j.startedAt))+'">'+j.minutes+' min</td></tr>'
       +'<tr class="sub"><td colspan="5">'+taskList(key,j.progress,openRuns)+'<details class="fold steps" data-key="'+esc(key)+'"'+(openRuns.has(key)?" open":"")+'><summary><span class="eyebrow">Schritte</span><span class="muted'+(idle>=10?" warn":"")+'">Letzte Aktion vor '+ago(j.lastActivityAt)+' · '+(a.toolCalls||0)+' Aktionen · '+(a.edited||0)+' Dateien geändert</span></summary>'
       +(a.steps.length?'<ol class="steps">'+a.steps.map((x)=>x.kind==="tool"?'<li><span class="tool mono">'+esc(x.tool)+'</span> <span class="mono">'+esc(x.text)+'</span></li>':'<li class="note">'+esc(x.text)+'</li>').join("")+'</ol>':'<p class="empty">Noch keine Schritte.</p>')
       +'</details></td></tr>';}).join(""):'<tr><td class="empty">Kein Lauf aktiv.</td></tr>';
@@ -342,6 +352,7 @@ async function loadState(){
         +'<td><span class="pill">'+esc(label)+'</span>'+(n.summary?'<div class="muted mono" style="font-size:13px">'+esc(n.summary)+'</div>':'')+(n.issueUrl?'<div><a href="'+esc(n.issueUrl)+'" target="_blank" rel="noopener">Issue dieses Laufs</a></div>':'')+'</td>'
         +'<td class="mono'+(n.stale?" warn":"")+'" title="'+esc(n.log?"Log: "+n.log:"")+'">'+(n.startedAt?esc(clock(n.finishedAt||n.startedAt)):"–")+(dauer?'<div class="muted">'+dauer+'</div>':'')+(n.stale?'<div>überfällig</div>':'')+'</td>'
         +'<td>'+(n.openIssues.length?n.openIssues.map((i)=>'<div><a class="mono" href="'+esc(i.url)+'" target="_blank" rel="noopener">#'+i.number+'</a> <span class="muted">'+esc(i.title)+'</span></div>').join("")+'<div><a class="muted" href="'+esc(n.issuesUrl)+'" target="_blank" rel="noopener">alle anzeigen</a></div>':'<span class="muted">keine</span>')+'</td></tr>';}).join("")||'<tr><td class="empty" colspan="4">Noch kein Lauf erfasst. Den Befehl nennt das Projekt in <span class="mono">.factory/setup.json</span> unter <span class="mono">suite</span>.</td></tr>';
+    renderHosts(s.hosts||[]);
     $("#u-runs").textContent="Zuletzt "+(n.runs||0)+(n.running?", dazu "+n.running+" laufend":"");$("#u-cost").textContent="Zuletzt "+money(n.costUsd)+", rechnerisch";
     const stop=$("#a-stop");stop.textContent=a.paused?"Fortsetzen":"Not-Aus";stop.classList.toggle("on",!!a.paused);stop.dataset.paused=a.paused?"1":"";
     $("#t-access").innerHTML=[["Claude",s.access.claude],["GitHub-Login",s.access.github],["PR-Vorschau",s.access.preview],["Meldungen von außen",s.access.activity]].concat(s.access.openai?[["OpenAI",s.access.openai]]:[],[["Updates der Factory",s.access.rolloutAt],["Letztes Auto-Rollout",s.access.rollout]]).map(([k,v])=>'<tr><td>'+k+'</td><td class="mono" style="text-align:right">'+esc(v)+'</td></tr>').join("");
@@ -413,7 +424,8 @@ $("#save-auto").addEventListener("click",(ev)=>{const mode=$('input[name="a-mode
   const automation={mode,merge:$("#a-merge").checked?"auto":"approve",maxRunsPerDay:+$("#a-runs").value,maxCostPerDay:+$("#a-cost").value,
     leadRepos:[...document.querySelectorAll("[data-lead]:checked")].map((c)=>c.dataset.lead),mergeRepos:[...document.querySelectorAll("[data-mdef]:checked")].map((c)=>c.dataset.mdef)};
   if(mode==="individual"){automation.roles={};for(const [k] of AROLES)automation.roles[k]=$('input[name="ar-'+k+'"]:checked')?.value||"approve";}
-  save({automation,maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value,improveAt:$("#f-improve").value},$("#m-auto"),ev.currentTarget);});
+  const workers={};document.querySelectorAll("[data-worker]").forEach((c,i)=>{workers[c.dataset.worker]={enabled:c.checked,slots:+document.querySelectorAll("[data-wslots]")[i].value};});
+  save({automation,...(Object.keys(workers).length?{workers}:{}),maxParallel:+$("#f-par").value,jobTimeoutMinutes:+$("#f-timeout").value,containerMemory:$("#f-mem").value.trim(),pollSeconds:+$("#f-poll").value,maxReworks:+$("#f-rework").value,rolloutAt:$("#f-rollout").value,improveAt:$("#f-improve").value},$("#m-auto"),ev.currentTarget);});
 $("#a-stop").addEventListener("click",(ev)=>save({automation:{paused:!ev.currentTarget.dataset.paused}},$("#m-auto"),ev.currentTarget));
 loadState();loadConfig().catch((e)=>{$("#m-roles").className="msg err";$("#m-roles").textContent=e.message;});
 setInterval(loadState,15000);

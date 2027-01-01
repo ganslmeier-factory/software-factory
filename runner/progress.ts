@@ -25,7 +25,7 @@ export function phaseDurations(metrics: string): Record<ProgressPhase, PhaseStat
   for (const line of metrics.split("\n")) {
     let r: any;
     try { r = JSON.parse(line); } catch { continue; }
-    if (!r || !(r.phase in by) || r.status === "failed" || !Number.isFinite(r.seconds) || r.seconds <= 0) continue;
+    if (!r || !(r.phase in by) || r.status === "failed" || r.status === "host-lost" || !Number.isFinite(r.seconds) || r.seconds <= 0) continue;
     by[r.phase].push(r.seconds);
   }
   const out = {} as Record<ProgressPhase, PhaseStat>;

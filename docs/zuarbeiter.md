@@ -1,0 +1,88 @@
+# Zuarbeiter: Jobs auf einem zweiten Rechner
+
+Der Server mit der Factory bleibt der **Master**. Sind seine Plätze (`maxParallel`) belegt, startet er weitere Jobs auf einem **Zuarbeiter**. Der braucht nur Docker und SSH, keinen Runner, keine Konsole und keine Config. Ohne Eintrag unter `workers` ändert sich nichts.
+
+## So läuft ein Job dort
+
+1. Der Master verbindet sich per SSH mit Docker auf dem Zuarbeiter. Der Zuarbeiter baut nie selbst eine Verbindung zum Master auf.
+2. Fehlt dort das aktuelle Job-Image, überträgt der Master es im Hintergrund. Solange bekommt der Zuarbeiter nichts. Nach jedem Update der Factory geschieht das einmal.
+3. Auftrag und Zugänge gehen in Docker-Volumes hinüber, der Job startet mit denselben Grenzen wie auf dem Master.
+4. In jedem Durchlauf holt der Master den Zwischenstand ab, am Ende das Ergebnis. Übernommen werden nur normale Dateien mit festem Namen. Danach löscht er Container und Zugänge dort. Der Arbeitsordner bleibt, solange die Aufgabe dort weitergehen kann.
+
+Kennzahlen, Kosten, Grenzen und Not-Aus gelten für alle Rechner zusammen. In `metrics.jsonl` steht bei solchen Läufen `host`.
+
+## Wenn der Zuarbeiter ausgeht
+
+| Zeit ohne Kontakt | Was geschieht |
+|---|---|
+| sofort | Der Lauf gilt weiter als laufend, die Konsole zeigt „nicht erreichbar“. Neues bekommt der Zuarbeiter nicht. |
+| 10 Minuten | Läuft der Job dort noch (nur das Netz ist weg), beendet er sich selbst. |
+| 15 Minuten | Der Master startet den Lauf auf einem anderen Rechner neu. |
+
+Der Neustart zählt nicht als Fehlschlag und verbraucht keinen Versuch. In `metrics.jsonl` steht dafür `host-lost`. Nicht gepushte Arbeit ist verloren, der neue Lauf beginnt beim Stand auf GitHub. Startet der Zuarbeiter vor Ablauf der 15 Minuten neu, erkennt der Master den abgebrochenen Lauf sofort.
+
+Kommt der Zuarbeiter zurück, löscht der Master dort alle Factory-Container und Volumes, die er nicht mehr kennt.
+
+**Geplant ausschalten:** In der Konsole unter Betrieb, Karte „Rechner“, den Haken bei „Aktiv“ entfernen und speichern. Zeigt die Karte „abgemeldet, kann ausgeschaltet werden“, ist nichts mehr offen.
+
+## Was auf dem Master bleibt
+
+- Läufe mit OpenAI-Modellen (die Anmeldung gibt es nur einmal)
+- Läufe für Repos ohne [GitHub App](github-app.md): Sie bekämen sonst deinen persönlichen GitHub-Zugang
+- Läufe mit Zugang zu Testsystemen (`repo-env`), außer das Repo steht unter `testAccess`
+- volle Testreihe, Vorschauen und Verbesserungs-Lauf
+
+Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
+
+## Einrichten
+
+**Auf dem Zuarbeiter** (am besten eine eigene VM nur dafür):
+
+- Linux auf x86-64 wie der Master, Docker, SSH-Server, Zeitabgleich (weicht die Uhr um mehr als zwei Minuten ab, bekommt er nichts)
+- ein Nutzer `factory` in der Gruppe `docker`, Anmeldung nur mit Schlüssel
+- SSH nur vom Master erreichbar. Ausgehend braucht er GitHub, die Claude-API und die Paketquellen der Projekte.
+
+> Zugriff auf Docker ist voller Zugriff auf diesen Rechner. Dort liegen während eines Laufs außerdem das Claude-Token und ein kurzlebiger GitHub-Token. Auf demselben System sollte nichts anderes Wichtiges laufen.
+
+**Auf dem Master**, als der Nutzer, unter dem die Factory läuft (Vorgabe `root`): Schlüssel anlegen und den öffentlichen Teil beim Nutzer `factory` auf dem Zuarbeiter eintragen.
+
+```bash
+sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/zuarbeiter
+```
+
+`/root/.ssh/config`:
+
+```
+Host tarox
+  HostName 192.168.2.11
+  User factory
+  IdentityFile /root/.ssh/zuarbeiter
+  BatchMode yes
+  ConnectTimeout 5
+  ServerAliveInterval 5
+  ServerAliveCountMax 2
+```
+
+Einmal prüfen (bestätigt auch den Host-Schlüssel, den vorher vergleichen):
+
+```bash
+sudo ssh -o BatchMode=no tarox docker version
+sudo docker -H ssh://tarox version
+```
+
+Dann in `factory.config.json`:
+
+```json
+"workers": [
+  { "name": "TAROX", "host": "ssh://tarox", "slots": 2, "repos": ["owner/repo"], "enabled": true }
+]
+```
+
+| Feld | Bedeutung |
+|---|---|
+| `slots` | gleichzeitige Läufe dort, 0 bis 8. Je Lauf gilt `containerMemory`. |
+| `repos` | nur diese Repos dürfen dorthin |
+| `testAccess` | Repos, deren `repo-env` mitgehen darf. Der Zuarbeiter muss die Testsysteme dann auch erreichen. |
+| `enabled` | `false` = abgemeldet, auch in der Konsole |
+
+Adresse und Repos ändert nur, wer auf dem Server arbeitet. Die Konsole stellt Plätze und An- und Abmelden um.
