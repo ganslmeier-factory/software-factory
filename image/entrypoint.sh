@@ -15,6 +15,15 @@ export PHASE="${PHASE:-build}"   # spec = Anforderungen schreiben, check = prüf
 WORKFLOW="${WORKFLOW:-kiro}"
 AGENT="${AGENT:-claude}"
 
+# Auf einem Zuarbeiter: Meldet sich der Master zu lange nicht (heartbeat, siehe runner/workers.ts), beendet sich der Job selbst.
+# Der Master startet ihn danach woanders neu, zwei gleichzeitige Läufe derselben Aufgabe gibt es so nicht.
+if [ -n "${FACTORY_HEARTBEAT_MINUTES:-}" ]; then
+  ( while sleep "${FACTORY_HEARTBEAT_CHECK:-20}"; do
+      LAST=$(stat -c %Y "$WORK/heartbeat" 2>/dev/null || echo 0)
+      if [ $(($(date +%s) - LAST)) -gt $((FACTORY_HEARTBEAT_MINUTES * 60)) ]; then log "Kein Lebenszeichen des Masters, Job endet"; kill -KILL $$; fi
+    done ) &
+fi
+
 # Workflow-Skills als Nutzer-Skills bereitstellen (landen nicht im Ziel-Repo)
 SKILL_DIR="$HOME/.claude/skills"
 [ "$AGENT" = codex ] && SKILL_DIR="${CODEX_HOME:-$HOME/.codex}/skills"

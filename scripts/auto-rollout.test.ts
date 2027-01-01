@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 
 const root = resolve(import.meta.dirname, "..");
 
-function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; pending?: boolean; startsOk?: (head: string) => boolean; state?: object; off?: boolean; now?: string; merges?: string[]; at?: string } = {}) {
+function run(opts: { head?: string; remote?: string; busy?: boolean; dirty?: boolean; pending?: boolean; workers?: object; startsOk?: (head: string) => boolean; state?: object; off?: boolean; now?: string; merges?: string[]; at?: string } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sf-auto-"));
   const bin = join(dir, "bin"), data = join(dir, "data");
   mkdirSync(bin); mkdirSync(join(dir, "scripts")); mkdirSync(data);
@@ -36,6 +36,7 @@ esac`);
   stub(join(dir, "scripts/rollout.sh"), `echo "rollout $(cat "${dir}/head")" >> "${dir}/log"`);
   if (opts.state) writeFileSync(join(data, "autorollout.json"), JSON.stringify(opts.state));
   if (opts.off) f("off", "");
+  if (opts.workers) writeFileSync(join(data, "workers.json"), JSON.stringify(opts.workers));
   if (opts.pending) writeFileSync(join(data, "rollout-pending"), "");
   f("config.json", JSON.stringify(opts.at ? { rolloutAt: opts.at } : {}));
   const r = spawnSync(join(dir, "scripts/auto-rollout.sh"), {
@@ -158,4 +159,11 @@ test("Auto-Rollout mit echtem git: zählt Merges auf main, nicht Commits; nach e
   r = tick("2026-12-31T06:05:00Z");
   assert.deepEqual([r.rolled, r.next], [3, null], r.stderr);
   assert.equal(git(srv, start, "rev-parse", "HEAD"), git(up, start, "rev-parse", "main"));
+});
+
+test("Auto-Rollout: wartet auch auf Jobs, die auf einem Zuarbeiter laufen", () => {
+  const r = run({ workers: { TAROX: { jobs: { "sf-a-b-7": {} }, homes: {} } } });
+  assert.doesNotMatch(r.log, /rollout/);
+  assert.equal(r.pending, true);
+  assert.match(run({ workers: { TAROX: { jobs: {}, homes: { "sf-a-b-7": true } } } }).log, /rollout bbb/);
 });

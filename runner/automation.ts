@@ -62,7 +62,7 @@ export const mergeAllowed = (a: Automation, job: boolean): boolean => a.merge ==
 
 /**
  * Läufe und rechnerische Kosten seit `since`, aus metrics.jsonl (Zeilen mit auto: true, also alles außer Specs).
- * Ein Lauf, den ein leeres Claude-Kontingent beendet hat, zählt nur mit seinen Kosten: Er wird wiederholt.
+ * Ein Lauf, den ein leeres Claude-Kontingent oder ein ausgefallener Zuarbeiter beendet hat, zählt nur mit seinen Kosten: Er wird wiederholt.
  */
 export function usageSince(metrics: string, since: Date): { runs: number; costUsd: number } {
   let runs = 0, cost = 0;
@@ -71,7 +71,7 @@ export function usageSince(metrics: string, since: Date): { runs: number; costUs
     let r: any;
     try { r = JSON.parse(line); } catch { continue; }
     if (!r?.auto || !(Date.parse(r.t) >= since.getTime())) continue;
-    if (r.status !== "limit") runs++;
+    if (r.status !== "limit" && r.status !== "host-lost") runs++;
     cost += typeof r.costUsd === "number" ? r.costUsd : 0;
   }
   return { runs, costUsd: Math.round(cost * 100) / 100 };

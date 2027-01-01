@@ -248,6 +248,23 @@ test("Zeitüberschreitung wird als Fehlschlag mit Grund erfasst", async () => {
   assert.ok(r.failedComment.includes("Zeitlimit"));
 });
 
+test("Verlorener Lauf auf einem Zuarbeiter: kein Fehlschlag, kein verbrauchter Versuch", async () => {
+  const config: any = { ...cfg(), workers: [{ name: "TAROX", host: "ssh://f@tarox", slots: 1, repos: ["a/b"] }] };
+  const end = async (exitCode: number, oom = false) => {
+    calls.length = 0;
+    await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase: "build", mode: "new", running: false, host: "TAROX", oom,
+      startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode });
+    return JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim().split("\n").pop()!);
+  };
+  const m = await end(137);
+  assert.deepEqual([m.status, m.host, m.seconds], ["host-lost", "TAROX", 300]);
+  assert.ok(!calls.some((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment"));
+  const s = JSON.parse(readFileSync(join(config.dataDir, "state", "a__b__7.json"), "utf8"));
+  assert.equal(s.hostLost, "TAROX");
+  assert.ok(!s.interrupted && !s.lostRetries && !s.autoRetries);
+  assert.notEqual((await end(137, true)).status, "host-lost", "zu wenig Speicher träfe ihn auf dem Master genauso");
+});
+
 test("Claude-Kontingent leer: kein Fehlschlag, Stand bleibt, Not-Aus bleibt ein Abbruch", async () => {
   const event = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: Math.round(Date.now() / 1000) + 7200, rateLimitType: "five_hour" } }) + "\n";
   const files = { "claude.jsonl": event + result({ is_error: true, result: "You've hit your session limit · resets 3pm" }) };

@@ -69,9 +69,10 @@ if [ "$(sort -n <<< "$MERGES" | head -n 1)" -ge "$LAST" ]; then
   exit 0
 fi
 
-# Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station noch Verbesserungs-Lauf noch volle Testreihe
+# Ab hier nichts Neues mehr starten. Eingespielt wird nur, wenn nichts läuft: weder Station (auch nicht auf einem Zuarbeiter,
+# workers.json) noch Verbesserungs-Lauf noch volle Testreihe
 mkdir -p "$(dirname "$PENDING")" && touch "$PENDING"
-if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)$(docker ps -q --filter label=sf.suite=1)" ]; then WAITING=1; exit 0; fi
+if [ -n "$(docker ps -q --filter label=software-factory=1)$(docker ps -q --filter label=sf.improve=1)$(docker ps -q --filter label=sf.suite=1)" ] || [ "$(jq '[.[].jobs | length] | add // 0' "$(dirname "$STATE")/workers.json" 2>/dev/null || echo 0)" -gt 0 ]; then WAITING=1; exit 0; fi
 if ! git merge --ff-only --quiet origin/main; then save skipped "main lässt sich nicht vorspulen (Server weicht ab)"; exit 0; fi
 
 selftest() {
