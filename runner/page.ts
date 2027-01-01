@@ -1,7 +1,7 @@
 // Software Factory – Seite der Konsole (ORRYX Design System: Tiefblau, Cyber-Gelb als einziger Akzent, 8-px-Raster)
 // Eine HTML-Seite ohne Abhängigkeiten. Daten kommen aus /api/state und /api/config, siehe console.ts.
 import { MAX_RUNS_PER_DAY } from "./automation.ts";
-import { CHART_CSS, CHART_HTML, CHART_JS } from "./charts.ts";
+import { CHART_CSS, CHART_HTML, CHART_JS, KPI_HTML } from "./charts.ts";
 import { LOGO_SVG } from "./icon.ts";
 import { LEAD_NAME } from "./lead.ts";
 import { IMPROVE_AT } from "./improve.ts";
@@ -189,7 +189,8 @@ ${CHART_CSS}
     <div class="tile"><div class="l">Abnahme beim 1. Mal</div><div class="v" id="f-pass">–</div><div class="s" id="f-pass-s"></div></div>
     <div class="tile"><div class="l">Rückfragen je Aufgabe</div><div class="v" id="f-q">–</div><div class="s">weniger = Specs klarer</div></div>
     <div class="tile"><div class="l">Kosten je Merge</div><div class="v" id="f-cost">–</div><div class="s">rechnerisch, beim Abo nicht berechnet</div></div>
-  </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Zählt erst Aufgaben, die nach dem Update gemergt wurden.</p></div>
+  </div><p class="hint">Durchlaufzeit = vom Start des ersten Laufs bis zum Merge, Median. Wochentrend darunter.</p></div>
+  ${KPI_HTML}
   ${CHART_HTML}
   <div class="card" id="c-report" hidden><div class="ph"><h2>Auswertung von Data</h2><span class="hint" id="report-day"></span></div>
     <div id="report-text" style="white-space:pre-wrap;overflow-wrap:anywhere;margin-top:12px"></div></div>

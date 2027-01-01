@@ -25,7 +25,9 @@ import { stepBuilt, stepKey } from "./picks.ts";
 import { suiteFile } from "./suite.ts";
 import { PAGE } from "./page.ts";
 import { TEAM } from "./team.ts";
-import { history, mergedTasks, parseMetrics } from "./history.ts";
+import { history, median, mergedTasks, parseMetrics } from "./history.ts";
+import { rollouts } from "./rollouts.ts";
+import { readSignals, type Signals } from "./signals.ts";
 import { lastReport } from "./improve.ts";
 import { monthlyTokens } from "./usage.ts";
 import { ACTIVITY_MAX_BYTES, activityView, applyReport, readActivities, writeActivities } from "./activity.ts";
@@ -207,20 +209,19 @@ export function weekStats(metrics: string, now = Date.now()) {
  * Durchlaufzeit vom Start des ersten Laufs bis zum Merge, Anteil der Aufgaben, deren erste Abnahme bestand,
  * Rückfragen je Aufgabe und rechnerische Kosten je gemergter Aufgabe. Grundlage, um Änderungen an Playbook oder Modell zu bewerten.
  */
-export function flowStats(metrics: string, now = Date.now(), days = 30) {
+export function flowStats(metrics: string, now = Date.now(), days = 30, merges: Signals["merges"] = []) {
   const cutoff = now - days * 86400_000;
-  const merged = mergedTasks(parseMetrics(metrics)).filter((m) => m.done >= cutoff);
+  const merged = mergedTasks(parseMetrics(metrics), merges).filter((m) => m.done >= cutoff && m.done <= now);
   const hours = merged.flatMap((m) => m.hours ?? []);
   const withAccept = merged.filter((m) => m.firstPass !== null).length, firstPass = merged.filter((m) => m.firstPass).length;
-  const questions = merged.reduce((a, m) => a + m.questions, 0), cost = merged.reduce((a, m) => a + m.cost, 0);
-  const sorted = [...hours].sort((a, b) => a - b), m = sorted.length >> 1;
-  const median = sorted.length ? (sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2) : null;
+  const questions = merged.reduce((a, m) => a + m.questions, 0), costs = merged.flatMap((m) => m.cost ?? []);
+  const lead = median(hours);
   return {
     days, merged: merged.length,
-    leadHoursMedian: median === null ? null : Math.round(median * 10) / 10,
+    leadHoursMedian: lead === null ? null : Math.round(lead * 10) / 10,
     firstPass, withAccept,
     questionsPerTask: merged.length ? Math.round((questions / merged.length) * 10) / 10 : null,
-    costPerMerge: merged.length ? Math.round((cost / merged.length) * 100) / 100 : null,
+    costPerMerge: costs.length ? Math.round((costs.reduce((a, c) => a + c, 0) / costs.length) * 100) / 100 : null,
   };
 }
 
@@ -396,7 +397,7 @@ async function state(cfg: Config) {
   const title = (repo: string, n: number) => issues.find((i) => i.repo === repo && i.number === n);
   const busy = new Set(jobs.map((j) => `${j.repo}#${j.issue}`));
   const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 5_000_000) ?? "";
-  const durations = phaseDurations(metrics);
+  const durations = phaseDurations(metrics), signals = readSignals(cfg.dataDir, cfg.repos);
   const a = automationOf(cfg), mergeJobs = autoMergeJobs(cfg.dataDir, a.mergeRepos);
   const running = jobs.map((j) => runningJob(cfg, j, title(j.repo, j.issue), durations));
   const short: Job[] = running.map((j) => ({ repo: j.repo, issue: j.issue, phase: j.phase, percent: j.progress?.percent }));
@@ -423,7 +424,7 @@ async function state(cfg: Config) {
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     rolloutNext: nextRollout(cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
-    stats: weekStats(metrics), flow: flowStats(metrics), history: history(metrics), report: lastReport(cfg.dataDir),
+    stats: weekStats(metrics), flow: flowStats(metrics, Date.now(), 30, signals?.merges), history: history(metrics, Date.now(), { signals, rollouts: rollouts() }), report: lastReport(cfg.dataDir),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",
