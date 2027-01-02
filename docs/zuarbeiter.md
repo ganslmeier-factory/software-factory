@@ -32,7 +32,7 @@ Kommt der Zuarbeiter zurück, löscht der Master dort alle Factory-Container und
 - Läufe mit Zugang zu Testsystemen (`repo-env`), außer das Repo steht unter `testAccess`
 - volle Testreihe, Vorschauen und Verbesserungs-Lauf
 
-Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
+Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
 
 ## Einrichten
 

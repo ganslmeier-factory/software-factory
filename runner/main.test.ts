@@ -440,3 +440,14 @@ test("preview.sh bricht ohne Startbefehl und ohne package.json mit klarer Meldun
   assert.equal(r.status, 3);
   assert.match(r.stderr, /Keine Vorschau möglich/);
 });
+
+test("Abgebrochener Lauf: Fehlen nur die Checks, darf er auf jeden Rechner, sonst bleibt er bei seinem Arbeitsordner", async () => {
+  const { needsFolder } = await import("./main.ts");
+  const config = cfg(), dir = join(config.dataDir, "jobs", "a__b__7");
+  mkdirSync(dir, { recursive: true }); mkdirSync(join(config.dataDir, "state"), { recursive: true });
+  writeFileSync(join(config.dataDir, "state", "a__b__7.station"), "build");
+  assert.equal(needsFolder(config, "a/b", 7, "build", "retry"), true, "nicht Gepushtes liegt dort");
+  assert.equal(needsFolder(config, "a/b", 7, "build", "rework"), false, "beginnt ohnehin leer");
+  writeFileSync(join(dir, "built.json"), JSON.stringify({ sha: "abc1234" }));
+  for (const mode of ["retry", "rework"]) assert.equal(needsFolder(config, "a/b", 7, "build", mode), false, mode);
+});

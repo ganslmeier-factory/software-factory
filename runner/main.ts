@@ -698,12 +698,19 @@ async function placeFor(cfg: Config, repo: string, issue: number, phase: Phase, 
     container: name, repo,
     // Ohne GitHub App bekäme der Job den persönlichen Zugang des Menschen. Die Anmeldung von OpenAI bleibt ebenfalls auf dem Master.
     allowed: asApp(repo) && agent !== "codex", testAccess: repoEnvArgs(repo, phase).length > 0,
-    continues: continues(cfg, repo, issue, phase, mode, isResumable(cfg, repo, issue, phase, mode)), avoid: getState(cfg, repo, issue).hostLost,
+    continues: needsFolder(cfg, repo, issue, phase, mode), avoid: getState(cfg, repo, issue).hostLost,
   }, free, () => imageFor(cfg, repo, branchFor(issue, phase)), log);
 }
 /** Hat der abgebrochene Lauf schon einen Bau gemeldet? Dann fehlen nur die Pflicht-Checks. */
 const isResumable = (cfg: Config, repo: string, issue: number, phase: Phase, mode: string) =>
   phase === "build" && mode !== "merge" && !!readJobJson(join(jobDir(cfg, repo, issue), "built.json"), 50_000)?.sha;
+
+/**
+ * Braucht der Lauf den Arbeitsordner auf seinem bisherigen Rechner? Ein gemeldeter Bau nicht: Er ist gepusht, built.json und
+ * die schon grünen Checks (verify.json) gehen mit. Sonst wartete er auf einen Platz dort, während ein anderer Rechner frei ist.
+ */
+export const needsFolder = (cfg: Config, repo: string, issue: number, phase: Phase, mode: string) =>
+  !isResumable(cfg, repo, issue, phase, mode) && continues(cfg, repo, issue, phase, mode);
 
 /** Status eines Issues, solange die Station läuft */
 const RUNNING: Record<Phase, string> = { spec: "spec", check: "checking", design: "designing", build: "working", accept: "accepting" };
