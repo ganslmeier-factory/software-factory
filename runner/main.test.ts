@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildPrompt, caddyConfig, changedDesignFiles, designFilesIn, humanCommentsSinceFactory, labelState, lastFactoryMarker, modelFor, readJobFile, redact, repoEnvArgs, repoEnvFile, repoSecrets,
-  reworksSinceApproval, setFactoryLogin, writeJobFile, type Config,
+  reworksSinceApproval, setBootedAt, setFactoryLogin, writeJobFile, type Config,
 } from "./main.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-test-"));
@@ -82,6 +82,7 @@ test("redact entfernt geheime Werte aus repo-env, Adressen bleiben lesbar", () =
 // ---------- Wer darf der Factory Anweisungen geben? ----------
 
 setFactoryLogin("alex");
+setBootedAt(() => 0);
 
 test("Marker von fremden Accounts zählen nicht als Factory-Zustand", () => {
   const i = issue([

@@ -5,8 +5,9 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consoleState, finish, overTime, queuedMinutes, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+import { consoleState, finish, overTime, queuedMinutes, setBootedAt, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
 
+setBootedAt(() => 0); // der Server läuft in den Tests schon immer, außer wo es um seinen Ausfall geht
 const OLD = "aaaaaaa1", HEAD = "bbbbbbb2", MAIN = "ccccccc3";
 const tmp = () => mkdtempSync(join(tmpdir(), "sf-konflikt-"));
 
@@ -217,6 +218,63 @@ test("Abgebrochener Lauf: ein Neustart von selbst, gemeldeter Bau wird weitergep
   assert.ok(!resumed() && !existsSync(join(w.job, "built.json")));
   await w.finish("retry", "build", undefined, false, 1);
   assert.deepEqual([w.stage, w.state().interrupted], ["working", "next"]);
+  clean();
+});
+
+test("Ausfall des Servers: zählt nicht als Versuch, auch nach einem früheren Abbruch, aber nicht endlos", async () => {
+  const w = world();
+  w.stage = "accepting";
+  w.state({ designSha: "d", interrupted: "used" });
+  setBootedAt(() => Date.parse("2026-12-28T10:30:00Z")); // der Lauf begann um 10:00
+  try {
+    for (const n of [1, 2, 3]) {
+      w.file("status.json", { status: "accepting" });
+      await w.finish("new", "accept", undefined, false, 137);
+      assert.deepEqual([w.stage, w.issueNotes, w.metric().status, w.state().outages], ["accepting", [], "host-lost", n]);
+      await w.tick();
+      assert.equal(w.runs.length, 1, "startet von selbst neu");
+      assert.deepEqual(w.state(), { designSha: "d", interrupted: "used", outages: n, runStart: "2026-12-28T10:00:00Z" });
+    }
+    await w.finish("new", "accept", undefined, false, 137);
+    assert.equal(w.stage, "failed", "danach entscheidet der Mensch");
+
+    // Das Zusammenführen ohne Agent verbraucht ebenfalls keinen Versuch
+    w.stage = "working"; w.state({ acceptedSha: OLD, merging: "auto", merges: 2 }); w.file("status.json", { status: "working" });
+    await w.finish("merge", "build", undefined, false, 137);
+    assert.equal(w.state().merges, 1);
+
+    // Nach dem Systemstart begonnen: ein gewöhnlicher Abbruch. Fertig gemeldet: kein Ausfall
+    setBootedAt(() => Date.parse("2026-12-28T09:00:00Z"));
+    w.stage = "accepting"; w.state({}); w.file("status.json", { status: "accepting" });
+    await w.finish("new", "accept", undefined, false, 137);
+    assert.equal(w.metric().status, "interrupted");
+    setBootedAt(() => Date.parse("2026-12-28T10:30:00Z"));
+    w.file("status.json", { status: "question" }); w.file("claude.jsonl", { type: "result", result: "ok" });
+    await w.finish("new", "accept");
+    assert.equal(w.metric().status, "question");
+  } finally { setBootedAt(() => 0); clean(); }
+});
+
+test("Endet ein Lauf mitten im Durchlauf, startet die nächste Station erst nach seiner Auswertung", async () => {
+  const w = world();
+  w.stage = "accepting"; w.head = HEAD; // der Bau hat das Label schon gesetzt
+  w.state({ designSha: "d", interrupted: "used" });
+  w.file("status.json", { status: "accepting", pr: "u5" }); w.file("verify.json", green(HEAD)); w.file("claude.jsonl", { type: "result", result: "ok" });
+  let inspected = 0, gone = false;
+  w.answer = (a) => {
+    if (a.startsWith("docker rm -f")) gone = true;
+    if (a.startsWith("docker ps") && a.includes("label=software-factory=1")) return gone ? "" : "sf-o-r-7\n";
+    if (a === "docker inspect sf-o-r-7") return JSON.stringify([{ Config: { Labels: { "sf.repo": "o/r", "sf.issue": "7", "sf.phase": "build", "sf.mode": "change-request" } },
+      State: { Running: inspected++ === 0, ExitCode: 0, StartedAt: new Date(Date.now() - 60_000).toISOString(), FinishedAt: new Date().toISOString() } }]);
+  };
+  await w.tick();
+  assert.equal(w.runs.length, 0, "noch nicht ausgewertet");
+  assert.ok(!gone, "der Container bleibt für die Auswertung");
+  await w.tick();
+  assert.equal(w.metric().status, "accepting", "der Bau steht in den Kennzahlen");
+  assert.equal(w.runs.length, 1);
+  assert.ok(w.runs[0].includes("PHASE=accept"));
+  assert.ok(!w.state().interrupted, "die Abnahme hat wieder einen eigenen Neustart");
   clean();
 });
 

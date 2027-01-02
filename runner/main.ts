@@ -8,6 +8,7 @@ import {
   rmSync, statSync, writeFileSync, writeSync, chownSync,
 } from "node:fs";
 import { createHash, type Hash } from "node:crypto";
+import { uptime } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { NO_PLAN_TAG, PLAN_FILE, noPlanText, parsePlan, type Plan } from "./plan.ts";
 import {
@@ -332,7 +333,9 @@ type IssueState = { lostRetries?: number;
    *  runStart = Beginn des abgebrochenen Laufs: Kommentare von danach kennt er nicht */
   interrupted?: "next" | "used"; runStart?: string;
   /** Der Zuarbeiter dieses Namens hat den Lauf verloren (Rechner aus, Verbindung weg). Startet woanders neu, ohne einen Versuch zu verbrauchen */
-  hostLost?: string; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
+  hostLost?: string;
+  /** Der Server selbst ging während des Laufs aus: Neustart beim nächsten Durchlauf, ohne einen Versuch zu verbrauchen. outages = wie oft in dieser Station */
+  serverLost?: boolean; outages?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
   /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
   agentSwitches?: number;
   /** OpenAI hat die Station als Sicherheitsrisiko gesperrt: Sie läuft als Nächstes einmal mit Claude (safetyFallback).
@@ -995,17 +998,27 @@ function hostGone(cfg: Config, c: Container): boolean {
   return !END_STATES[c.phase].includes(status);
 }
 
-/** Ein Zuarbeiter hat den Lauf verloren: Er startet beim nächsten Durchlauf auf einem anderen Rechner neu und verbraucht keinen Versuch. */
+/** So oft in Folge zählt ein Ausfall des Servers nicht als Versuch. Danach könnte der Lauf selbst den Server zum Absturz bringen. */
+export const MAX_OUTAGES = 3;
+let bootedAt = () => Date.now() - uptime() * 1000;
+export const setBootedAt = (f: () => number) => { bootedAt = f; }; // für Tests
+
+/** Lief der Lauf auf dem Server, als dieser ausging oder neu startete? Dann begann er vor dem letzten Systemstart und hat kein Ergebnis. */
+const serverGone = (cfg: Config, c: Container) =>
+  !c.host && Date.parse(c.startedAt) > 0 && Date.parse(c.startedAt) < bootedAt()
+  && (getState(cfg, c.repo, c.issue).outages ?? 0) < MAX_OUTAGES && hostGone(cfg, c);
+
+/** Der Rechner hat den Lauf verloren: Er startet beim nächsten Durchlauf neu (nach einem Zuarbeiter auf einem anderen) und verbraucht keinen Versuch. */
 async function hostLost(cfg: Config, c: Container, why: string) {
   const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
   await setStage(c.repo, issue, RUNNING[c.phase]);
   const s = getState(cfg, c.repo, c.issue);
-  setState(cfg, c.repo, c.issue, { ...s, hostLost: c.host, runStart: c.startedAt, ...(c.mode === "merge" ? { merges: Math.max(0, (s.merges ?? 1) - 1) } : {}) });
+  setState(cfg, c.repo, c.issue, { ...s, ...(c.host ? { hostLost: c.host } : { serverLost: true, outages: (s.outages ?? 0) + 1 }), runStart: c.startedAt, ...(c.mode === "merge" ? { merges: Math.max(0, (s.merges ?? 1) - 1) } : {}) });
   const seconds = Math.round((Date.parse(c.finishedAt) - Date.parse(c.startedAt)) / 1000);
   appendFileSync(join(cfg.dataDir, "metrics.jsonl"), JSON.stringify({ t: new Date().toISOString(), repo: c.repo, issue: c.issue, phase: c.mode === "merge" ? "merge" : c.phase, mode: c.mode,
     status: "host-lost", exitCode: c.exitCode, seconds: seconds > 0 ? seconds : null, host: c.host, costUsd: null, model: c.model ?? null, auto: !!c.auto }) + "\n");
-  log("job:host-lost", { repo: c.repo, issue: c.issue, phase: c.phase, worker: c.host, reason: why });
-  await dropJob(cfg, c, false);
+  log("job:host-lost", { repo: c.repo, issue: c.issue, phase: c.phase, worker: c.host ?? "Master", reason: why });
+  await (c.host ? dropJob(cfg, c, false) : removeJob(cfg, c));
 }
 
 async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
@@ -1013,6 +1026,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     await collectFinal(cfg, c);
     if (!reason && hostGone(cfg, c)) return hostLost(cfg, c, `Der Lauf endete ohne Ergebnis (Exit-Code ${c.exitCode}).`);
   }
+  if (!reason && serverGone(cfg, c)) return hostLost(cfg, c, `Der Server ging während des Laufs aus (Exit-Code ${c.exitCode}).`);
   if (c.mode === "merge") return finishMerge(cfg, c, reason, stoppedByHuman);
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
@@ -1421,7 +1435,7 @@ async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
 /** Ein Lauf ging verloren (z. B. Server-Neustart): einmal automatisch neu starten, danach entscheidet der Mensch. */
 async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean> {
   const s = getState(cfg, repo, issue.number);
-  if (s.hostLost) return true; // lag am Zuarbeiter, zählt nicht als Versuch
+  if (s.hostLost || s.serverLost) return true; // lag am Rechner, zählt nicht als Versuch
   if (s.interrupted === "next") return true; // schon gezählt, siehe finish()
   if ((s.lostRetries ?? 0) < 1 && !s.interrupted) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
@@ -1678,7 +1692,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (mode === "merge") {
       const place = await placeFor(cfg, repo, issue.number, "build", mode, "claude", slots.free);
       if (!place) continue;
-      const { hostLost: _h, ...s } = getState(cfg, repo, issue.number);
+      const { hostLost: _h, serverLost: _s, ...s } = getState(cfg, repo, issue.number);
       setState(cfg, repo, issue.number, { ...s, merging: "auto", merges: (s.merges ?? 0) + 1 });
       await launch(cfg, repo, issue, "build", "merge", prUrl, undefined, { choice: { agent: "claude", model: "ohne", auth: "claude" }, place });
       if (!place.worker) slots.free--;
@@ -1732,11 +1746,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       log("auto:retry", { repo, issue: issue.number, phase });
     }
     // Neustart nach einem Abbruch. Hat seit dem Beginn des Laufs ein Mensch geschrieben, fängt der Agent mit dem Kommentar an, statt nur zu prüfen.
-    const before = getState(cfg, repo, issue.number), resume = before.interrupted === "next" || !!before.hostLost;
+    const before = getState(cfg, repo, issue.number), resume = before.interrupted === "next" || !!before.hostLost || !!before.serverLost;
     const unread = resume && humanCommentsSinceFactory(cfg, issue).some((c) => !(Date.parse(c.createdAt) <= Date.parse(before.runStart ?? "")));
-    if (resume) { const { hostLost: _h, ...rest } = before; setState(cfg, repo, issue.number, { ...rest, ...(before.interrupted === "next" ? { interrupted: "used" as const } : {}) }); }
+    if (resume) { const { hostLost: _h, serverLost: _s, ...rest } = before; setState(cfg, repo, issue.number, { ...rest, ...(before.interrupted === "next" ? { interrupted: "used" as const } : {}) }); }
     else if (current === "failed" && answered) {
-      const { interrupted: _i, lostRetries: _l, ...rest } = before; // vom Menschen neu gestartet: neuer Lauf, neuer Versuch
+      const { interrupted: _i, lostRetries: _l, outages: _o, ...rest } = before; // vom Menschen neu gestartet: neuer Lauf, neuer Versuch
       setState(cfg, repo, issue.number, rest);
     }
     const opts = { auto: autoRun, noQuestions: auto(phase), choice, resume: resume && !unread, place };
@@ -1944,7 +1958,9 @@ async function tick(cfg: Config) {
   }
 
   // 1. Beendete Container auswerten, zu lange laufende stoppen und als Fehlschlag erfassen
+  const evaluated = new Set<string>();
   for (const c of containers) {
+    if (!c.running || c.lost) evaluated.add(c.name);
     try {
       if (c.lost) { await hostLost(cfg, c, c.lost); continue; }
       if (c.away) continue; // läuft vielleicht noch, siehe workers.ts
@@ -1954,6 +1970,7 @@ async function tick(cfg: Config) {
       const over = overTime(minutes, waited, cfg.jobTimeoutMinutes, queuedMinutes(jobDir(cfg, c.repo, c.issue)));
       if (over) {
         log("job:timeout", { repo: c.repo, issue: c.issue, minutes: Math.round(minutes), checks: Math.round(waited) });
+        evaluated.add(c.name);
         await killJob(cfg, c);
         await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, over);
       }
@@ -1962,8 +1979,11 @@ async function tick(cfg: Config) {
     }
   }
   // Was auf einem Zuarbeiter noch nicht ausgewertet ist, gilt weiter als laufend, auch wenn der Rechner gerade weg ist
-  const onMaster = (await listContainers()).filter((c) => c.running);
-  containers = [...onMaster, ...workerJobs(cfg)];
+  const now = await listContainers(), onMaster = now.filter((c) => c.running);
+  // Gerade erst zu Ende, also noch nicht ausgewertet: Der nächste Durchlauf holt das nach. Ohne diese Liste startete schon die nächste
+  // Station, und mit dem Container ginge das Ergebnis verloren (Kosten, Prüfung des Baus, grüne Checks, Zähler für Neustarts).
+  const pending = now.filter((c) => !c.running && !evaluated.has(c.name));
+  containers = [...onMaster, ...pending, ...workerJobs(cfg)];
   const improving = await improveRunning(cfg);
   const suites = await syncSuites(cfg, a.paused).catch((e) => { log("suite:error", { error: String(e).slice(0, 300) }); return 0; });
   consoleState.suites = suites;
