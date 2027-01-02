@@ -3,6 +3,7 @@
 
 import type { Rollout } from "./rollouts.ts";
 import type { Signals } from "./signals.ts";
+import { energyByDay, type Energy, type EnergyUse } from "./energy.ts";
 
 const DAY = 86400_000;
 const round = (n: number, digits: number) => Math.round(n * 10 ** digits) / 10 ** digits;
@@ -70,6 +71,8 @@ export type Bucket = {
   defects: { bug: number; suite: number; followup: number } | null;
   /** Eingriffe des Menschen. null: GitHub noch nicht abgefragt */
   interventions: number | null;
+  /** Strom am Messpunkt, für alles, was dort hängt. null: nichts gemessen */
+  energy: EnergyUse | null;
   kpi: Kpi;
 };
 /** Die fünf Kernzahlen eines Abschnitts. null = keine Grundlage, etwa keine gemergte Aufgabe. */
@@ -110,15 +113,16 @@ const mondayOf = (day: string) => addDays(day, -((new Date(Date.parse(day)).getU
 /**
  * Abschnitte bis heute, der letzte läuft noch. Beginnt frühestens beim ersten Lauf, damit keine leere Zeit davor als Null erscheint.
  * `mergedSince` ist der Tag des ersten bekannten Merges. Ohne `signals` kennt der Verlauf nur die Zeilen phase "done", die es erst seit Ende Dezember 2026 gibt.
- * `rollouts` nennt, wann welche Verbesserung der Factory eingespielt wurde.
+ * `rollouts` nennt, wann welche Verbesserung der Factory eingespielt wurde, `energy` die gemeldeten Zählerstände.
  */
-export function history(metrics: string, now = Date.now(), { signals = null, rollouts = [] }: { signals?: Signals | null; rollouts?: Rollout[] } = {}) {
+export function history(metrics: string, now = Date.now(), { signals = null, rollouts = [], energy = null }: { signals?: Signals | null; rollouts?: Rollout[]; energy?: Energy | null } = {}) {
   const maxDays = 30, maxWeeks = 12;
   const rows = parseMetrics(metrics).filter((r) => Date.parse(r.t) <= now);
   const today = dayOf(now);
   const merged = mergedTasks(rows, signals?.merges.filter((m) => Date.parse(m.t) <= now));
   const mergedSince = merged.map((m) => dayOf(m.done)).sort()[0] ?? null;
   const first = rows.map((r) => dayOf(Date.parse(r.t))).sort()[0] ?? today;
+  const readings = (energy?.readings ?? []).filter(([t]) => t <= now), power = energyByDay(readings, dayOf);
   const firstAccepts = tasksOf(rows).map(firstAccept).filter(Boolean);
 
   const buckets = (keyOf: (day: string) => string, step: number, max: number): Bucket[] => {
@@ -127,7 +131,7 @@ export function history(metrics: string, now = Date.now(), { signals = null, rol
     for (let start = from; start <= last; start = addDays(start, step)) {
       by.set(start, { start, runs: 0, failed: 0, questions: 0, costUsd: 0, firstAccepts: 0, firstPassed: 0, buildMinutes: [],
         merged: mergedSince && start >= keyOf(mergedSince) ? 0 : null, leadHours: [], mergeCosts: [], uncostedRuns: 0,
-        defects: signals && { bug: 0, suite: 0, followup: 0 }, interventions: signals && 0 });
+        defects: signals && { bug: 0, suite: 0, followup: 0 }, interventions: signals && 0, energy: null });
     }
     const at = (t: number) => by.get(keyOf(dayOf(t)));
     for (const r of rows) {
@@ -152,10 +156,15 @@ export function history(metrics: string, now = Date.now(), { signals = null, rol
     }
     for (const d of signals?.defects ?? []) { const b = at(Date.parse(d.t)); if (b?.defects) b.defects[d.kind]++; }
     for (const i of signals?.interventions ?? []) { const b = at(Date.parse(i.t)); if (b) b.interventions!++; }
-    return [...by.values()].map((b) => ({ ...b, costUsd: round(b.costUsd, 2), kpi: kpiOf(b) }));
+    for (const [day, e] of power) {
+      const b = by.get(keyOf(day));
+      if (b) b.energy = { kwh: (b.energy?.kwh ?? 0) + e.kwh, hours: (b.energy?.hours ?? 0) + e.hours };
+    }
+    return [...by.values()].map((b) => ({ ...b, costUsd: round(b.costUsd, 2), energy: b.energy && { kwh: round(b.energy.kwh, 2), hours: round(b.energy.hours, 1) }, kpi: kpiOf(b) }));
   };
   const weeks = buckets(mondayOf, 7, maxWeeks);
   const shown = rollouts.filter((r) => Date.parse(r.at) <= now && dayOf(Date.parse(r.at)) >= weeks[0].start)
     .map((r) => { const t = Date.parse(r.at), day = dayOf(t); return { ...r, day, part: round(dayPart(t), 2) }; });
-  return { mergedSince, signals: !!signals, rollouts: shown, days: buckets((d) => d, 1, maxDays), weeks };
+  const last = readings.at(-1);
+  return { mergedSince, energy: last ? { label: energy!.label, lastAt: new Date(last[0]).toISOString() } : null, signals: !!signals, rollouts: shown, days: buckets((d) => d, 1, maxDays), weeks };
 }
