@@ -32,11 +32,9 @@ Kommt der Zuarbeiter zurück, löscht der Master dort alle Factory-Container und
 - Läufe mit Zugang zu Testsystemen (`repo-env`), außer das Repo steht unter `testAccess`
 - volle Testreihe, Vorschauen und Verbesserungs-Lauf
 
-Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist.
+Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
 
 **Umzug.** Wartet ein gepushter, gemeldeter Bau auf dem Master länger als fünf Minuten auf die Testsperre, zieht er um, sobald ein Zuarbeiter einen Platz frei hat und dort niemand testet. Schon grüne Checks gelten weiter, ein Versuch wird nicht verbraucht. In `metrics.jsonl` steht dafür `moved`. Zurück zieht kein Lauf.
-
-Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
 
 ## Einrichten
 

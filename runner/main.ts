@@ -1191,13 +1191,13 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     return;
   }
 
-  // Der Status zeigt wieder die laufende Station, daran erkennt der nächste Durchlauf den Neustart. autoRetries zählt mit: insgesamt nur einer.
   // Scheitert der Start auf dem Zuarbeiter, geht es beim nächsten Durchlauf irgendwo weiter, ohne einen Versuch zu verbrauchen
   if (moved) {
     setState(cfg, c.repo, c.issue, { ...getState(cfg, c.repo, c.issue), serverLost: true, runStart: c.startedAt });
     await removeJob(cfg, c);
     return;
   }
+  // Der Status zeigt wieder die laufende Station, daran erkennt der nächste Durchlauf den Neustart. autoRetries zählt mit: insgesamt nur einer.
   if (interrupted) {
     const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
     await setStage(c.repo, issue, RUNNING[c.phase]);
