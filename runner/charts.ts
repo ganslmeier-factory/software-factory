@@ -14,7 +14,7 @@ export const CHART_CSS = `.charts{display:grid;grid-template-columns:repeat(auto
 .tip{position:absolute;z-index:2;pointer-events:none;background:var(--surface);border:1px solid var(--border-2);border-radius:var(--radius-md);padding:8px 10px;font-size:12px;line-height:1.45;color:var(--fg3);white-space:nowrap}.tip b{color:var(--fg1)}
 #h-table{overflow-x:auto}#k-table th{white-space:nowrap;letter-spacing:.06em}#k-table td,#h-table td{white-space:nowrap;padding:6px 12px;font-variant-numeric:tabular-nums}#h-table th{white-space:nowrap;letter-spacing:.06em}`;
 
-/** Fünf Kernzahlen, immer je Woche */
+/** Sechs Kernzahlen, immer je Woche */
 export const KPI_HTML = `<div class="card" id="c-kpi"><div class="ph"><h2>Kernzahlen je Woche</h2><span class="hint" style="margin:0"><svg class="upd-key" width="12" height="10" viewBox="0 0 12 10" aria-hidden="true"><path d="M1 1h10L6 9Z" fill="var(--cyber-gelb)" stroke="var(--flag-edge)" stroke-linejoin="round"></path></svg>Update der Factory eingespielt</span></div>
   <div class="charts" id="k-charts"></div>
   <p class="hint" style="margin-top:20px">Woche = Montag bis Sonntag, die laufende ist blasser. Bei wenigen Aufgaben kann eine einzelne den Wert stark verschieben, die Anzahl steht beim Zeigen auf die Woche.</p>
@@ -25,7 +25,8 @@ export const KPI_HTML = `<div class="card" id="c-kpi"><div class="ph"><h2>Kernza
     <li><b>Fehler nach der Abnahme:</b> Issues mit Label bug oder Titel „Bug“, Fehler der vollen Testreihe und Nacharbeiten an fertigen Schritten, am Tag der Meldung, geteilt durch die in der Woche gemergten Aufgaben. Nacharbeiten können auch geänderte Wünsche sein. Fehler ohne Kennzeichnung fehlen.</li>
     <li><b>Eingriffe des Menschen:</b> selbst geschriebene Kommentare, Label design-ok und von Hand gemergte Pull Requests der Factory. Was innerhalb von 30 Minuten zur selben Aufgabe kommt, ist ein Eingriff. Was Claude unter deinem Namen kommentiert oder freigibt, zählt nicht, Merges lassen sich nicht unterscheiden. Entscheidungen im Chat sieht die Factory nicht.</li>
     <li><b>Kosten je Aufgabe:</b> alle Läufe bis zum Merge samt Nachbesserungen, rechnerisch zum API-Preis. Läufe ohne Kostenangabe, etwa nach dem Zeitlimit, fehlen darin.</li>
-    <li><b>Durchlaufzeit:</b> vom Start des ersten Laufs bis zum Merge. Die langsamsten 10 % beginnen beim angezeigten Wert, unter zehn Aufgaben ist das die langsamste.</li></ul></details></div>`;
+    <li><b>Durchlaufzeit:</b> vom Start des ersten Laufs bis zum Merge. Die langsamsten 10 % beginnen beim angezeigten Wert, unter zehn Aufgaben ist das die langsamste.</li>
+    <li><b>Stromverbrauch:</b> Zählerstand des Energiemessers, gemeldet von Home Assistant. Er umfasst alles, was am Messer hängt, auch was neben der Factory auf den Rechnern läuft. Die Zahl zeigt also nicht den Verbrauch der Factory allein. Beim Zeigen auf die Woche steht, über wie viele Stunden gemessen wurde und die mittlere Leistung.</li></ul></details></div>`;
 
 export const CHART_HTML = `<div class="card" id="c-hist"><div class="ph"><h2>Verlauf</h2><span class="tg" role="radiogroup" aria-label="Zeitraum"><label><input type="radio" name="h-range" value="14" checked>14 Tage</label><label><input type="radio" name="h-range" value="30">30 Tage</label><label><input type="radio" name="h-range" value="w">Wochen</label></span></div>
   <div class="charts" id="h-charts"></div>
@@ -39,6 +40,7 @@ const median=(a)=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length
 const hrs=(v)=>num(v,v<10?1:0)+" h",mins=(v)=>num(v)+" min",usd=(v)=>num(v,2)+" $";
 const dm=(d)=>d.slice(8)+"."+d.slice(5,7)+".";
 const spread=(a,f)=>!a.length?[]:a.length<3?[["Einzelwerte",[...a].sort((x,y)=>x-y).map(f).join(", ")]]:[["Median",f(median(a))],["Spanne",f(Math.min(...a))+" bis "+f(Math.max(...a))]];
+const energyTip=(b)=>!b.energy?[["nicht gemessen",""]]:[["Verbrauch",num(b.energy.kwh,2)+" kWh"],...(b.energy.hours?[["Leistung im Mittel",num(b.energy.kwh/b.energy.hours*1000)+" W"]]:[]),["gemessen",num(b.energy.hours)+" Stunden"],...(b.merged?[["je gemergter Aufgabe",num(b.energy.kwh/b.merged,2)+" kWh"]]:[])];
 /** bars: Balken aus gestapelten Teilen [Wert, Farbklasse], von unten. dots: Einzelwerte. null = damals nicht erfasst */
 const CHARTS=[
   {title:"Läufe",keys:[["c-main","ohne Fehlschlag"],["c-bad","fehlgeschlagen"]],bars:(b)=>[[b.runs-b.failed,"c-main"],[b.failed,"c-bad"]],
@@ -49,7 +51,8 @@ const CHARTS=[
   {title:"Gemergte Aufgaben",since:true,bars:(b)=>b.merged==null?null:[[b.merged,"c-main"]],
     tip:(b)=>b.merged==null?[["damals noch nicht erfasst",""]]:[["gemergt",b.merged],...(b.mergeCosts.length?[["Kosten je Merge",usd(b.mergeCosts.reduce((x,y)=>x+y,0)/b.mergeCosts.length)]]:[])]},
   {title:"Durchlaufzeit bis zum Merge",note:"Stunden, Punkt = Aufgabe, Strich = Median ab 3",since:true,dots:(b)=>b.merged==null?null:b.leadHours,tip:(b)=>b.merged==null?[["damals noch nicht erfasst",""]]:[["Aufgaben",b.leadHours.length],...spread(b.leadHours,hrs)]},
-  {title:"Dauer der Umsetzung",note:"Minuten, Punkt = Lauf, Strich = Median ab 3",dots:(b)=>b.buildMinutes,tip:(b)=>[["Läufe",b.buildMinutes.length],...spread(b.buildMinutes,mins)]}];
+  {title:"Dauer der Umsetzung",note:"Minuten, Punkt = Lauf, Strich = Median ab 3",dots:(b)=>b.buildMinutes,tip:(b)=>[["Läufe",b.buildMinutes.length],...spread(b.buildMinutes,mins)]},
+  {title:"Stromverbrauch",energy:true,frac:true,bars:(b)=>b.energy?[[b.energy.kwh,"c-main"]]:null,tip:energyTip}];
 /** Kernzahlen: bars mit Beschriftung (label), null = keine Grundlage. max = feste Obergrenze, frac = Achse auch unter 1 */
 const nd=(v,d)=>v.toLocaleString("de-DE",{maximumFractionDigits:d});
 const noMerge=(b)=>[[b.merged==null?"Merges damals nicht erfasst":"keine Aufgabe gemergt",""]];
@@ -62,7 +65,8 @@ const KPIS=[
   {title:"Kosten je gemergter Aufgabe",note:"Dollar, rechnerisch, mit Nachbesserungen",val:(b)=>b.kpi.costPerMerge,label:(v)=>nd(v,v<10?1:0)+" $",
     tip:(b)=>b.kpi.costPerMerge==null?(b.merged?[["Kosten nicht erfasst",""]]:noMerge(b)):[["im Schnitt",usd(b.kpi.costPerMerge)],["Aufgaben mit Kosten",b.mergeCosts.length+" von "+b.merged],...(b.uncostedRuns?[["Läufe ohne Kostenangabe",b.uncostedRuns]]:[])]},
   {title:"Durchlaufzeit bis zum Merge",keys:[["c-med line","Median"],["c-slow line","langsamste 10 %"]],note:"Stunden, Punkt = Aufgabe",dots:(b)=>b.leadHours,slow:(b)=>b.kpi.leadP90,
-    tip:(b)=>!b.leadHours.length?(b.merged?[["Beginn nicht erfasst",""]]:noMerge(b)):[["Median",hrs(b.kpi.leadMedian)],[b.leadHours.length<10?"die langsamste":"langsamste 10 % ab",hrs(b.kpi.leadP90)],["Aufgaben",b.leadHours.length]]}];
+    tip:(b)=>!b.leadHours.length?(b.merged?[["Beginn nicht erfasst",""]]:noMerge(b)):[["Median",hrs(b.kpi.leadMedian)],[b.leadHours.length<10?"die langsamste":"langsamste 10 % ab",hrs(b.kpi.leadP90)],["Aufgaben",b.leadHours.length]]},
+  {title:"Stromverbrauch",energy:true,frac:true,val:(b)=>b.energy?b.energy.kwh:null,label:(v)=>nd(v,v<10?1:0),tip:energyTip}];
 KPIS.forEach((c)=>{if(c.val)c.bars=(b)=>{const v=c.val(b);return v==null?null:[[v,"c-main"]];};});
 function niceStep(max,frac){const raw=max/3,p=Math.pow(10,Math.floor(Math.log10(raw)));return Math.max(frac?0.01:1,[1,2,5,10].find((m)=>m*p>=raw)*p);}
 const hrows=()=>!HIST?[]:HRANGE==="w"?HIST.weeks:HIST.days.slice(-Number(HRANGE));
@@ -105,8 +109,8 @@ const when=(t)=>new Date(t).toLocaleString("de-DE",{timeZone:"Europe/Berlin",day
 const table=(head,rows)=>'<table><thead><tr>'+head.map((x)=>'<th>'+x+'</th>').join("")+'</tr></thead><tbody>'+rows.map((r)=>'<tr>'+r.map((x)=>'<td>'+esc(x)+'</td>').join("")+'</tr>').join("")+'</tbody></table>';
 function drawKpis(){if(!HIST)return;const rows=HIST.weeks,or=(v,f)=>v==null?"–":f(v);
   document.querySelectorAll("#k-charts figure").forEach((f,i)=>drawChart(KPIS[i],f,rows,true));
-  $("#k-table").innerHTML=table(["Woche","1. Abnahme bestanden","Gemergt","Fehler","Fehler je Aufgabe","Eingriffe","Eingriffe je Aufgabe","Kosten je Aufgabe","Median","Langsamste 10 %"],rows.map((b,i)=>[hname(b,i===rows.length-1,true),
-    b.firstAccepts?b.kpi.firstPassPct+" % ("+b.firstPassed+" von "+b.firstAccepts+")":"–",b.merged??"nicht erfasst",b.defects?b.defects.bug+b.defects.suite+b.defects.followup:"–",or(b.kpi.defectsPerMerge,(v)=>nd(v,2)),b.interventions??"–",or(b.kpi.interventionsPerMerge,(v)=>nd(v,2)),or(b.kpi.costPerMerge,usd),or(b.kpi.leadMedian,hrs),or(b.kpi.leadP90,hrs)]).reverse());
+  $("#k-table").innerHTML=table(["Woche","1. Abnahme bestanden","Gemergt","Fehler","Fehler je Aufgabe","Eingriffe","Eingriffe je Aufgabe","Kosten je Aufgabe","Median","Langsamste 10 %","Strom"],rows.map((b,i)=>[hname(b,i===rows.length-1,true),
+    b.firstAccepts?b.kpi.firstPassPct+" % ("+b.firstPassed+" von "+b.firstAccepts+")":"–",b.merged??"nicht erfasst",b.defects?b.defects.bug+b.defects.suite+b.defects.followup:"–",or(b.kpi.defectsPerMerge,(v)=>nd(v,2)),b.interventions??"–",or(b.kpi.interventionsPerMerge,(v)=>nd(v,2)),or(b.kpi.costPerMerge,usd),or(b.kpi.leadMedian,hrs),or(b.kpi.leadP90,hrs),or(b.energy,(e)=>num(e.kwh,1)+" kWh")]).reverse());
   const ups=[...(HIST.rollouts||[])].reverse();
   $("#k-updates").innerHTML=ups.length?'<table><tbody>'+ups.map((u)=>'<tr><td class="mono" style="white-space:nowrap">'+esc(when(u.at))+'</td><td><ul>'+(u.titles.length?u.titles:["Titel nicht lesbar"]).map((t)=>'<li>'+esc(t)+'</li>').join("")+'</ul></td></tr>').join("")+'</tbody></table>':'<p class="hint">Kein Update im Protokoll des Servers gefunden.</p>';}
 function drawHistory(){const rows=hrows(),week=HRANGE==="w";if(!rows.length)return;
@@ -114,11 +118,13 @@ function drawHistory(){const rows=hrows(),week=HRANGE==="w";if(!rows.length)retu
   const since=HIST.mergedSince?"erfasst ab "+dm(HIST.mergedSince):"noch kein Merge erfasst";
   document.querySelectorAll("#h-charts .since").forEach((e)=>{e.textContent=since;});
   const med=(a,f)=>a.length>2?f(median(a)):a.length?a.map(f).join(", "):"–";
-  $("#h-table").innerHTML='<table><thead><tr>'+[HRANGE==="w"?"Woche":"Tag","Läufe","Fehlgeschlagen","Rückfragen","1. Abnahme bestanden","Kosten","Gemergt","Kosten je Merge","Durchlaufzeit","Umsetzung"].map((x)=>'<th>'+x+'</th>').join("")+'</tr></thead><tbody>'
-    +rows.map((b,i)=>'<tr>'+[hname(b,i===rows.length-1,week),b.runs,b.failed,b.questions,b.firstAccepts?b.firstPassed+" von "+b.firstAccepts:"–",usd(b.costUsd),b.merged??"nicht erfasst",b.mergeCosts.length?usd(b.mergeCosts.reduce((x,y)=>x+y,0)/b.mergeCosts.length):"–",med(b.leadHours,hrs),med(b.buildMinutes,mins)].map((x)=>'<td>'+esc(x)+'</td>').join("")+'</tr>').reverse().join("")+'</tbody></table><p class="hint">Zeiten: Median ab drei Werten, sonst die Einzelwerte.</p>';}
+  $("#h-table").innerHTML='<table><thead><tr>'+[HRANGE==="w"?"Woche":"Tag","Läufe","Fehlgeschlagen","Rückfragen","1. Abnahme bestanden","Kosten","Gemergt","Kosten je Merge","Durchlaufzeit","Umsetzung","Strom"].map((x)=>'<th>'+x+'</th>').join("")+'</tr></thead><tbody>'
+    +rows.map((b,i)=>'<tr>'+[hname(b,i===rows.length-1,week),b.runs,b.failed,b.questions,b.firstAccepts?b.firstPassed+" von "+b.firstAccepts:"–",usd(b.costUsd),b.merged??"nicht erfasst",b.mergeCosts.length?usd(b.mergeCosts.reduce((x,y)=>x+y,0)/b.mergeCosts.length):"–",med(b.leadHours,hrs),med(b.buildMinutes,mins),b.energy?num(b.energy.kwh,1)+" kWh":"–"].map((x)=>'<td>'+esc(x)+'</td>').join("")+'</tr>').reverse().join("")+'</tbody></table><p class="hint">Zeiten: Median ab drei Werten, sonst die Einzelwerte.</p>';}
+/** Was am Messer hängt, kommt mit der Meldung. Bleibt sie drei Stunden aus, steht der letzte Zeitpunkt da. */
+function drawEnergyNote(){const e=HIST.energy;document.querySelectorAll(".charts .energy").forEach((x)=>{x.textContent=!e?"kWh, noch keine Meldung von Home Assistant":"kWh, gesamt für "+(e.label||"alles am Messer")+", nicht nur die Factory"+(Date.now()-Date.parse(e.lastAt)>108e5?". Letzte Meldung "+when(e.lastAt):"");});}
 /** Neu zeichnen nur bei neuen Zahlen, sonst verschwände der Hinweis unter dem Mauszeiger alle 15 Sekunden */
-function renderHistory(h){const key=JSON.stringify(h);if(!h||key===HKEY)return;HKEY=key;HIST=h;drawKpis();drawHistory();}
-for(const [box,list] of [["#k-charts",KPIS],["#h-charts",CHARTS]])$(box).innerHTML=list.map((c)=>'<figure><figcaption>'+c.title+'</figcaption><div class="sub">'+(c.keys||[]).map(([k,n])=>'<span class="key"><i class="'+k+'"></i>'+n+'</span>').join("")+(c.note?'<span>'+c.note+'</span>':'')+(c.since?'<span class="since"></span>':'')+'</div><svg tabindex="0" role="img" aria-label="'+c.title+' im Verlauf, Pfeiltasten wechseln den Zeitraum, alle Werte stehen in der Tabelle darunter"></svg><div class="tip" role="status" hidden></div></figure>').join("");
+function renderHistory(h){const key=JSON.stringify(h);if(!h||key===HKEY)return;HKEY=key;HIST=h;drawEnergyNote();drawKpis();drawHistory();}
+for(const [box,list] of [["#k-charts",KPIS],["#h-charts",CHARTS]])$(box).innerHTML=list.map((c)=>'<figure><figcaption>'+c.title+'</figcaption><div class="sub">'+(c.keys||[]).map(([k,n])=>'<span class="key"><i class="'+k+'"></i>'+n+'</span>').join("")+(c.note?'<span>'+c.note+'</span>':'')+(c.since?'<span class="since"></span>':'')+(c.energy?'<span class="energy"></span>':'')+'</div><svg tabindex="0" role="img" aria-label="'+c.title+' im Verlauf, Pfeiltasten wechseln den Zeitraum, alle Werte stehen in der Tabelle darunter"></svg><div class="tip" role="status" hidden></div></figure>').join("");
 document.querySelectorAll('input[name="h-range"]').forEach((r)=>r.addEventListener("change",()=>{HRANGE=r.value;document.querySelectorAll("#h-charts figure").forEach((f)=>delete f.dataset.i);drawHistory();}));
 new ResizeObserver(()=>{drawKpis();drawHistory();}).observe($("#h-charts"));
 `;

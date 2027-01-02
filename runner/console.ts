@@ -28,6 +28,7 @@ import { PAGE } from "./page.ts";
 import { TEAM } from "./team.ts";
 import { history, median, mergedTasks, parseMetrics } from "./history.ts";
 import { rollouts } from "./rollouts.ts";
+import { applyReading, readEnergy, writeEnergy } from "./energy.ts";
 import { readSignals, type Signals } from "./signals.ts";
 import { lastReport } from "./improve.ts";
 import { monthlyTokens } from "./usage.ts";
@@ -445,7 +446,7 @@ async function state(cfg: Config) {
     nightly: nightlyView(NIGHTLY_DIR, cfg.repos, consoleState.nightlyIssues, Date.now(), cfg.dataDir),
     rolloutNext: nextRollout(cfg.dataDir),
     activities: { ...activityView(readActivities(cfg.dataDir)), enabled: !!cfg.console?.activityToken },
-    stats: weekStats(metrics), flow: flowStats(metrics, Date.now(), 30, signals?.merges), history: history(metrics, Date.now(), { signals, rollouts: rollouts() }), report: lastReport(cfg.dataDir),
+    stats: weekStats(metrics), flow: flowStats(metrics, Date.now(), 30, signals?.merges), history: history(metrics, Date.now(), { signals, rollouts: rollouts(), energy: readEnergy(cfg.dataDir) }), report: lastReport(cfg.dataDir),
     access: {
       claude: !!process.env.CLAUDE_CODE_OAUTH_TOKEN ? "Abo-Token gesetzt" : process.env.ANTHROPIC_API_KEY ? "API-Schlüssel gesetzt" : "fehlt",
       github: appSlug() ? `App ${appSlug()}, Board über ${factoryLogin()}` : factoryLogin() || "unbekannt",
@@ -557,7 +558,7 @@ function handle(path: string) {
       return new Response(escHtml(text), { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
     }
     // Meldungen von anderen Rechnern: eigenes Token, das sonst nichts öffnet. Ohne Token in der Config aus.
-    if (req.method === "POST" && url.pathname === "/api/activity") {
+    if (req.method === "POST" && (url.pathname === "/api/activity" || url.pathname === "/api/energy")) {
       if (!tokenAuthorized(req.headers.get("authorization"), cfg.console?.activityToken ?? "")) return json({ errors: ["Token fehlt oder falsch"] }, 401);
       if (Number(req.headers.get("content-length") ?? 0) > ACTIVITY_MAX_BYTES) return json({ errors: ["Meldung zu groß"] }, 413);
       const text = await req.text();
@@ -567,6 +568,12 @@ function handle(path: string) {
       // {"ping": true} prüft nur Adresse und Token
       if ((report as any)?.ping === true) return json({ ok: true });
       // Ab hier ohne await, damit sich gleichzeitige Meldungen nicht überschreiben
+      if (url.pathname === "/api/energy") {
+        const { energy, error } = applyReading(readEnergy(cfg.dataDir), report);
+        if (!energy) return json({ errors: [error] }, 400);
+        writeEnergy(cfg.dataDir, energy);
+        return json({ ok: true });
+      }
       const { list, error, status } = applyReport(readActivities(cfg.dataDir), report);
       if (error) return json({ errors: [error] }, status);
       writeActivities(cfg.dataDir, list);
