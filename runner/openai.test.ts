@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BUILTIN_LATEST, afterError, SAFETY_FALLBACK, safetyChoice, chooseAgent, claudeFallback, configWarnings, jobCodexHome, keySpendThisMonth, latestOf, loginStale, openaiOf,
-  parseModel, plusBlocked, priceFor, rejectedNow, takeBackLogin, type ChoiceInput,
+  parseModel, plusBlocked, priceFor, rejectedNow, dropCodexHome, renewHome, takeRenewed, type ChoiceInput,
 } from "./openai.ts";
 import { converter, costOf, errorKind, parsePrice } from "../image/codex-stream.mjs";
 import { jobActivity, applyConfigUpdate } from "./console.ts";
@@ -122,26 +122,64 @@ test("configWarnings und openaiOf: Fehler melden statt abbrechen", () => {
   assert.deepEqual(priceFor("gpt-6.2-sol", { prices: { "gpt-6.2-sol": [1, 0.1, 4] } }), [1, 0.1, 4]);
 });
 
-test("Anmeldung: Jobs bekommen eine Kopie, eine im Job erneuerte Datei wird übernommen", () => {
-  const root = mkdtempSync(join(tmpdir(), "sf-codex-"));
-  const master = join(root, "codex"), data = join(root, "data");
+const jwt = (iso: string) => `h.${Buffer.from(JSON.stringify({ exp: Date.parse(iso) / 1000 })).toString("base64url")}.s`;
+const loginOf = (access: string, refresh: string, last: string) => JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, last_refresh: last, tokens: { id_token: "i", access_token: access, refresh_token: refresh, account_id: "a" } });
+function codexDirs() {
+  const root = mkdtempSync(join(tmpdir(), "sf-codex-")), master = join(root, "codex");
   mkdirSync(master);
-  const uid = process.getuid!();
-  writeFileSync(join(master, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", last_refresh: "2026-12-20T00:00:00Z", tokens: { refresh_token: "alt" } }));
-  const home = jobCodexHome(data, "sf-job-1", "plus", uid, master);
-  assert.match(readFileSync(join(home, "config.toml"), "utf8"), /cli_auth_credentials_store = "file"/);
-  assert.equal(JSON.parse(readFileSync(join(home, "auth.json"), "utf8")).tokens.refresh_token, "alt");
-  // Codex hat im Job erneuert
-  writeFileSync(join(home, "auth.json"), JSON.stringify({ auth_mode: "chatgpt", last_refresh: "2026-12-28T00:00:00Z", tokens: { refresh_token: "neu" } }));
-  assert.equal(takeBackLogin(data, "sf-job-1", master), true);
-  assert.equal(JSON.parse(readFileSync(join(master, "auth.json"), "utf8")).tokens.refresh_token, "neu");
-  assert.ok(!existsSync(home));
-  // Unverändert → nichts übernehmen; mit Schlüssel liegt keine Anmeldung im Job
-  jobCodexHome(data, "sf-job-2", "plus", uid, master);
-  assert.equal(takeBackLogin(data, "sf-job-2", master), false);
+  return { master, data: join(root, "data"), uid: process.getuid!(), file: join(master, "auth.json") };
+}
+const json = (f: string) => JSON.parse(readFileSync(f, "utf8"));
+
+test("Anmeldung: Jobs bekommen nur den Zugang, nie das Erneuerungs-Token, und nichts davon kommt zurück", () => {
+  const { master, data, uid, file } = codexDirs();
+  const access = jwt("2027-01-06T00:00:00Z"), before = loginOf(access, "nur-einmal", "2026-12-27T00:00:00Z");
+  writeFileSync(file, before);
+  // Mehrere Läufe zugleich: dieselbe Kopie, die zentrale Datei bleibt unberührt
+  for (const n of ["sf-job-1", "sf-job-2"]) {
+    const home = jobCodexHome(data, n, "plus", uid, master);
+    assert.match(readFileSync(join(home, "config.toml"), "utf8"), /cli_auth_credentials_store = "file"/);
+    assert.ok(!readFileSync(join(home, "auth.json"), "utf8").includes("nur-einmal"));
+    assert.equal(json(join(home, "auth.json")).tokens.access_token, access);
+    assert.equal(statSync(join(home, "auth.json")).mode & 0o777, 0o600);
+    writeFileSync(join(home, "auth.json"), loginOf(access, "fremd", "2027-01-05T00:00:00Z"));
+    dropCodexHome(data, n);
+    assert.ok(!existsSync(home));
+  }
+  assert.equal(readFileSync(file, "utf8"), before);
   assert.ok(!existsSync(join(jobCodexHome(data, "sf-job-3", "key", uid, master), "auth.json")));
-  assert.equal(loginStale(join(master, "auth.json"), Date.parse("2026-12-30T00:00:00Z")), false);
-  assert.equal(loginStale(join(master, "auth.json"), Date.parse("2027-01-03T00:00:00Z")), true);
+});
+
+test("Anmeldung: erneuert nur der Runner, vor dem Ablauf, und übernimmt nur einen vollständigen Erfolg", () => {
+  const { master, data, uid, file } = codexDirs();
+  const before = loginOf(jwt("2027-01-06T00:00:00Z"), "alt", "2026-12-31T00:00:00Z");
+  writeFileSync(file, before);
+  assert.equal(loginStale(file, Date.parse("2027-01-02T00:00:00Z")), false);
+  assert.equal(loginStale(file, Date.parse("2027-01-04T12:00:00Z")), true, "Zugang läuft in weniger als zwei Tagen ab");
+  writeFileSync(file, loginOf("unlesbar", "alt", "2026-12-31T00:00:00Z"));
+  assert.equal(loginStale(file, Date.parse("2027-01-06T00:00:00Z")), true, "älter als fünf Tage");
+  writeFileSync(file, before);
+
+  // Der Ordner zum Erneuern hat keinen lesbaren Zugang und ein altes Datum, damit Codex es sofort tut
+  const home = renewHome(data, uid, master), copy = join(home, "auth.json");
+  assert.equal(json(copy).tokens.refresh_token, "alt");
+  assert.ok(Date.parse(json(copy).last_refresh) < Date.parse("2026-01-01"));
+  assert.equal(takeRenewed(data, master), false, "nicht erneuert");
+  assert.equal(readFileSync(file, "utf8"), before);
+  for (const bad of ["{halb", loginOf(jwt("2027-01-20T00:00:00Z"), "", "2027-01-05T00:00:00Z"), loginOf("unlesbar", "neu", "2027-01-05T00:00:00Z")]) {
+    writeFileSync(join(renewHome(data, uid, master), "auth.json"), bad);
+    assert.equal(takeRenewed(data, master), false);
+    assert.equal(readFileSync(file, "utf8"), before);
+  }
+  const good = loginOf(jwt("2027-01-15T00:00:00Z"), "neu", "2027-01-05T00:00:00Z");
+  writeFileSync(join(renewHome(data, uid, master), "auth.json"), good);
+  assert.equal(takeRenewed(data, master), true);
+  assert.equal(readFileSync(file, "utf8"), good);
+  assert.ok(!existsSync(home));
+  assert.equal(takeRenewed(data, master), false);
+  // Lehnt OpenAI die Anmeldung ab, erneuert der Runner beim nächsten Durchlauf
+  assert.equal(afterError({}, "auth", "gpt-6-sol", "plus").renewLogin, true);
+  assert.equal(afterError({}, "usage_limit", "gpt-6-sol", "plus").renewLogin, undefined);
 });
 
 // ---------- Übersetzung der Codex-Ausgabe ----------

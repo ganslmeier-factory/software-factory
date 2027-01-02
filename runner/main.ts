@@ -36,8 +36,8 @@ import {
 } from "./workers.ts";
 import { HANDBOOK_MOUNT, companyPrompt, languageOf, syncHandbook, validHandbookRepo } from "./handbook.ts";
 import {
-  CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, jobCodexHome, keySpendThisMonth, loginStale,
-  openaiOf, plusLoginExists, priceFor, readCatalog, readState, takeBackLogin, writeState, type AgentChoice, type OpenAIConfig,
+  CODEX_DIR, FAMILIES, afterError, catalogFile, chooseAgent, claudeFallback, configWarnings, isOpenAI, dropCodexHome, jobCodexHome, keySpendThisMonth, lastRefresh, loginStale,
+  openaiOf, plusLoginExists, priceFor, readCatalog, readState, renewHome, takeRenewed, writeState, type AgentChoice, type OpenAIConfig,
   safetyChoice,
 } from "./openai.ts";
 
@@ -695,13 +695,15 @@ export function stationDir(cfg: Config, repo: string, n: number, phase: Phase, m
   return dir;
 }
 
+export const agentKind = (x: { agent?: string; auth?: string }) => x.agent === "codex" ? x.auth === "key" ? "codex-key" : "codex" : "claude";
+
 /** Wo der nächste Lauf dieser Aufgabe Platz hat, null = warten */
-async function placeFor(cfg: Config, repo: string, issue: number, phase: Phase, mode: string, agent: string, free: number): Promise<Place | null> {
+export async function placeFor(cfg: Config, repo: string, issue: number, phase: Phase, mode: string, agent: string, free: number): Promise<Place | null> {
   const name = containerName(repo, issue);
   return findPlace(cfg, {
     container: name, repo,
-    // Ohne GitHub App bekäme der Job den persönlichen Zugang des Menschen. Die Anmeldung von OpenAI bleibt ebenfalls auf dem Master.
-    allowed: asApp(repo) && agent !== "codex", testAccess: repoEnvArgs(repo, phase).length > 0,
+    // Ohne GitHub App bekäme der Job den persönlichen Zugang des Menschen. Der API-Schlüssel von OpenAI bleibt auf dem Master, er gilt unbegrenzt.
+    allowed: asApp(repo) && agent !== "codex-key", testAccess: repoEnvArgs(repo, phase).length > 0,
     continues: needsFolder(cfg, repo, issue, phase, mode), avoid: getState(cfg, repo, issue).hostLost,
   }, free, () => imageFor(cfg, repo, branchFor(issue, phase)), log);
 }
@@ -1022,12 +1024,43 @@ async function hostLost(cfg: Config, c: Container, why: string) {
   await (c.host ? dropJob(cfg, c, false) : removeJob(cfg, c));
 }
 
-async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false) {
+/** So lange wartet ein Bau mindestens auf die Testsperre, bevor er umzieht: Dort holt er das Repo neu und installiert alles noch einmal. */
+const MOVE_AFTER_MINUTES = 5;
+const waitsForLock = (dir: string) => Number(readJobJson(join(dir, "queue.json"), 10_000)?.since) > 0;
+
+/**
+ * Ein Bau auf dem Master ist gepusht und gemeldet, wartet aber auf die Testsperre. Hat ein Zuarbeiter einen freien Platz und testet dort
+ * gerade niemand, holt er die fehlenden Pflicht-Checks nach. Schon grüne gelten weiter. Liefert true, wenn der Platz auf dem Master frei ist.
+ */
+async function moveToWorker(cfg: Config, c: Container, issue: Issue, noQuestions: boolean): Promise<boolean> {
+  const dir = jobDir(cfg, c.repo, c.issue), since = Number(readJobJson(join(dir, "queue.json"), 10_000)?.since);
+  if (c.host || !c.running || c.mode === "merge" || c.mode === "conflict" || !isResumable(cfg, c.repo, c.issue, c.phase, c.mode!)) return false;
+  if (!(since > 0) || Date.now() / 1000 - since < MOVE_AFTER_MINUTES * 60) return false;
+  const place = await placeFor(cfg, c.repo, c.issue, c.phase, c.mode!, agentKind(c), 0);
+  const testing = (o: Container) => Number(readJobJson(join(jobDir(cfg, o.repo, o.issue), "waiting.json"), 10_000)?.since) > 0;
+  if (!place?.worker || workerJobs(cfg).some((o) => o.host === place.worker!.name && testing(o))) return false;
+  if (!waitsForLock(dir)) return false; // in der Zwischenzeit dran
+  const pr = String(readJobJson(join(dir, "built.json"), 50_000)?.pr ?? "") || undefined;
+  await killJob(cfg, c);
+  // Gerade noch fertig geworden: Der nächste Durchlauf wertet ihn aus
+  if (END_STATES[c.phase].includes(readJobJson(join(dir, "status.json"))?.status)) return false;
+  await finish(cfg, { ...c, running: false, exitCode: 137, finishedAt: new Date().toISOString() }, undefined, false, true);
+  await launch(cfg, c.repo, issue, c.phase, c.mode as Mode, pr, undefined, { auto: !!c.auto, noQuestions, resume: true, place,
+    choice: { agent: c.agent === "codex" ? "codex" : "claude", model: c.model ?? modelFor(cfg, c.phase), auth: c.auth ?? "claude", ...(c.fallback ? { fallback: c.fallback } : {}) } as AgentChoice });
+  const { serverLost: _s, ...s } = getState(cfg, c.repo, c.issue);
+  setState(cfg, c.repo, c.issue, s);
+  log("job:moved", { repo: c.repo, issue: c.issue, phase: c.phase, worker: place.worker.name });
+  return true;
+}
+
+/** moved = der Lauf zieht auf einen Zuarbeiter um (moveToWorker): kein Abbruch, kein verbrauchter Versuch */
+async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman = false, moved = false) {
+  if (c.agent === "codex") dropCodexHome(cfg.dataDir, c.name);
   if (c.host) {
     await collectFinal(cfg, c);
     if (!reason && hostGone(cfg, c)) return hostLost(cfg, c, `Der Lauf endete ohne Ergebnis (Exit-Code ${c.exitCode}).`);
   }
-  if (!reason && serverGone(cfg, c)) return hostLost(cfg, c, `Der Server ging während des Laufs aus (Exit-Code ${c.exitCode}).`);
+  if (!reason && !moved && serverGone(cfg, c)) return hostLost(cfg, c, `Der Server ging während des Laufs aus (Exit-Code ${c.exitCode}).`);
   if (c.mode === "merge") return finishMerge(cfg, c, reason, stoppedByHuman);
   const dir = jobDir(cfg, c.repo, c.issue);
   const status: { status?: string; step?: string; pr?: string; unresolved?: boolean } = readJobJson(join(dir, "status.json")) ?? {};
@@ -1042,16 +1075,17 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   if (silent) problem = neverStarted ? "Der Container wurde angelegt, aber nie gestartet." : `Der Lauf hat kein Ergebnis gemeldet (Exit-Code ${c.exitCode}${c.exitCode === 137 ? ", von außen beendet oder Arbeitsspeicher voll" : ""}).`;
   const codex = c.agent === "codex";
   if (!problem && (c.exitCode !== 0 || result.is_error)) problem = `${codex ? "Codex" : "Claude Code"} wurde mit einem Fehler beendet (Exit-Code ${c.exitCode}).`;
-  // Codex: erneuerte Anmeldung übernehmen, Fehler von OpenAI merken. Lag es an Plus oder der Modellversion, startet der Lauf neu mit dem nächsten Weg.
+  // Codex: Fehler von OpenAI merken. Lag es an Plus oder der Modellversion, startet der Lauf neu mit dem nächsten Weg.
   let switchAgent = false, safetyRetry = false;
   if (codex) {
-    try { if (takeBackLogin(cfg.dataDir, c.name)) log("openai:login-refreshed", { container: c.name }); } catch (e) { log("openai:login-error", { error: String(e).slice(0, 200) }); }
     const kind = typeof result.error_kind === "string" ? result.error_kind : undefined;
     if (problem && kind && c.model) {
       const before = readState(cfg.dataDir), after = afterError(before, kind, c.model, c.auth ?? "");
-      writeState(cfg.dataDir, after);
       const s = getState(cfg, c.repo, c.issue);
-      switchAgent = !reason && JSON.stringify(before) !== JSON.stringify(after) && (s.agentSwitches ?? 0) < 2;
+      // Der Runner hat die Anmeldung während des Laufs erneuert: nur der alte Zugang war ungültig, kein Grund für eine Pause
+      const renewed = kind === "auth" && c.auth === "plus" && Date.parse(lastRefresh(join(CODEX_DIR, "auth.json"))) > Date.parse(c.startedAt);
+      if (!renewed) writeState(cfg.dataDir, after);
+      switchAgent = !reason && (renewed || JSON.stringify(before) !== JSON.stringify(after)) && (s.agentSwitches ?? 0) < 2;
       if (switchAgent) setState(cfg, c.repo, c.issue, { ...s, agentSwitches: (s.agentSwitches ?? 0) + 1, lostRetries: Math.max(0, (s.lostRetries ?? 0) - 1) });
       log("openai:error", { repo: c.repo, issue: c.issue, model: c.model, auth: c.auth, kind, switchAgent });
     }
@@ -1068,7 +1102,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   // Claude: Kontingent leer ist kein Fehlschlag. Der Status bleibt, die Station startet nach der Pause neu, wo sie war.
   // Gilt auch für das Zeitlimit: Claude Code kann im Lauf selbst auf das Kontingent warten.
   let limited = false;
-  if (!codex && problem && !stoppedByHuman) {
+  if (!codex && problem && !stoppedByHuman && !moved) {
     const hit = claudeLimit(readJobFile(join(dir, "claude.jsonl"), 5_000_000) ?? "", typeof result.result === "string" && result.is_error ? result.result : "");
     if (hit) {
       limited = true;
@@ -1081,7 +1115,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
   // Abbruch mitten im Lauf (Neustart von Docker oder Server, Verbindung weg): einmal von selbst neu starten, danach entscheidet der Mensch.
   // Auch ein nie gestarteter Container zählt. Beendet sich der Agent selbst ohne Meldung (Exit-Code 0) oder mit einem Fehler, ist das kein Abbruch.
   let interrupted = false;
-  if (silent && (neverStarted || c.exitCode !== 0) && !result.is_error && !stoppedByHuman && !limited && !switchAgent && !safetyRetry) {
+  if (!moved && silent && (neverStarted || c.exitCode !== 0) && !result.is_error && !stoppedByHuman && !limited && !switchAgent && !safetyRetry) {
     const s = getState(cfg, c.repo, c.issue);
     interrupted = !s.interrupted && !s.lostRetries;
   }
@@ -1109,7 +1143,7 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     const v = readJobJson(join(dir, "verify.json"));
     if (v?.ok === true && Array.isArray(v.results) && v.results.length && typeof v.sha === "string") acceptedSha = v.sha;
   }
-  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : safetyRetry ? "safety-retry" : switchAgent ? "agent-switch" : limited ? "limit" : interrupted ? "interrupted" : "failed";
+  const metricStatus = ended ? (status.status === "review" && status.unresolved ? "unresolved" : status.status) : safetyRetry ? "safety-retry" : switchAgent ? "agent-switch" : limited ? "limit" : moved ? "moved" : interrupted ? "interrupted" : "failed";
   // Im Bericht vermerken: diese Station wurde wegen einer Sicherheitssperre wiederholt (safety-blocked) oder ist die Wiederholung (safety)
   const fallbackMark = safetyRetry ? { fallback: "safety-blocked" } : c.fallback ? { fallback: c.fallback } : {};
 
@@ -1157,6 +1191,12 @@ async function finish(cfg: Config, c: Container, reason?: string, stoppedByHuman
     return;
   }
 
+  // Scheitert der Start auf dem Zuarbeiter, geht es beim nächsten Durchlauf irgendwo weiter, ohne einen Versuch zu verbrauchen
+  if (moved) {
+    setState(cfg, c.repo, c.issue, { ...getState(cfg, c.repo, c.issue), serverLost: true, runStart: c.startedAt });
+    await removeJob(cfg, c);
+    return;
+  }
   // Der Status zeigt wieder die laufende Station, daran erkennt der nächste Durchlauf den Neustart. autoRetries zählt mit: insgesamt nur einer.
   if (interrupted) {
     const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
@@ -1520,7 +1560,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     if (c.host) { await dropJob(cfg, c, false); continue; }
     await killJob(cfg, c);
     await removeJob(cfg, c);
-    if (c.agent === "codex") { try { takeBackLogin(cfg.dataDir, c.name); } catch {} slots.codex--; }
+    if (c.agent === "codex") { dropCodexHome(cfg.dataDir, c.name); slots.codex--; }
     slots.free++;
   }
 
@@ -1589,6 +1629,10 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
       // Genauen Schritt aus dem laufenden Job aufs Board bringen
       const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
       if (status) await syncBoard(cfg, issue.url, status, step);
+      if (!slots.blocked) {
+        try { if (await moveToWorker(cfg, running, issue, auto("build"))) slots.free++; }
+        catch (e) { log("job:move-error", { repo, issue: issue.number, error: redact(String(e)).slice(0, 300) }); }
+      }
       continue;
     }
     if (!status) { await setStage(repo, issue, "new"); }
@@ -1738,7 +1782,7 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     // Claude-Kontingent leer: warten. Aufgaben, deren Phase ein anderes Modell nutzt, laufen weiter.
     const limit = choice.agent === "claude" ? limitFor(night.limits, choice.model) : undefined;
     if (limit) { night.blocked ||= limitText(limit); continue; }
-    const place = await placeFor(cfg, repo, issue.number, phase, mode, choice.agent, slots.free);
+    const place = await placeFor(cfg, repo, issue.number, phase, mode, agentKind(choice), slots.free);
     if (!place) continue;
     if (lost && !(await lostJob(cfg, repo, issue))) continue;
     if (current === "failed" && !answered) {
@@ -1910,24 +1954,28 @@ export const usesOpenAI = (cfg: Config) => [cfg.model, ...Object.values(cfg.mode
 
 /**
  * Einmal am Tag: Modellkatalog des Kontos holen (Grundlage für „neueste Version je Familie“) und die Plus-Anmeldung frisch halten.
- * Die Erneuerung macht nur dieser Aufruf, allein und vor der Frist von Codex. Jobs arbeiten mit Kopien und lösen sie so nicht aus.
+ * Die Erneuerung macht nur dieser Aufruf: Jobs bekommen den Zugang ohne Erneuerungs-Token und können ihn nicht verbrauchen.
  */
 async function maintainOpenAI(cfg: Config, now = Date.now()) {
   if (!usesOpenAI(cfg)) return;
   const s = readState(cfg.dataDir);
   const fresh = s.maintainedAt && now - Date.parse(s.maintainedAt) < (s.maintainError ? 3600_000 : 86400_000);
-  if (fresh && existsSync(catalogFile(cfg.dataDir))) return;
+  if (fresh && !s.renewLogin && existsSync(catalogFile(cfg.dataDir))) return;
   const plus = plusLoginExists(), key = process.env.OPENAI_API_KEY ?? "";
   if (!plus && !key) return;
   const mount = plus ? ["-e", "CODEX_HOME=/codex", "-v", `${CODEX_DIR}:/codex`] : ["-e", "CODEX_API_KEY"];
   const env = plus ? undefined : { CODEX_API_KEY: key };
-  let error = "";
+  let error = "", renewed = false;
   try {
-    if (plus && loginStale(join(CODEX_DIR, "auth.json"), now)) {
-      await docker(["run", "--rm", "--entrypoint", "bash", ...mount, cfg.image, "-c",
-        `cd /tmp && codex exec --skip-git-repo-check -m ${pickLuna(cfg)} 'Antworte nur mit ok.' </dev/null >/dev/null 2>&1`], env, 5 * 60_000);
-      log("openai:login-refreshed", { by: "runner" });
+    if (plus) renewed = takeRenewed(cfg.dataDir); // Rest eines Versuchs, den ein Neustart unterbrach
+    if (plus && !renewed && (s.renewLogin || loginStale(join(CODEX_DIR, "auth.json"), now))) {
+      const home = renewHome(cfg.dataDir, CONTAINER_UID);
+      const failed = await docker(["run", "--rm", "--entrypoint", "bash", "-e", "CODEX_HOME=/codex", "-v", `${home}:/codex`, cfg.image, "-c",
+        `cd /tmp && codex exec --skip-git-repo-check -m ${pickLuna(cfg)} 'Antworte nur mit ok.' </dev/null >/dev/null 2>&1`], undefined, 5 * 60_000).then(() => "", (e) => String(e));
+      renewed = takeRenewed(cfg.dataDir);
+      if (!renewed) throw new Error(`Die Anmeldung ließ sich nicht erneuern. ${failed}`);
     }
+    if (renewed) log("openai:login-refreshed", { by: "runner" });
     const out = await docker(["run", "--rm", "--entrypoint", "codex", ...mount, cfg.image, "debug", "models"], env, 2 * 60_000);
     const cat = JSON.parse(out);
     if (!Array.isArray(cat?.models) || !cat.models.length) throw new Error("Katalog ohne Modelle");
@@ -1935,7 +1983,8 @@ async function maintainOpenAI(cfg: Config, now = Date.now()) {
     writeFileSync(catalogFile(cfg.dataDir), out);
     log("openai:catalog", { models: cat.models.length, via: plus ? "plus" : "key" });
   } catch (e) { error = redact(String(e)).slice(0, 300); log("openai:maintain-error", { error }); }
-  const { maintainError: _old, ...rest } = readState(cfg.dataDir);
+  const { maintainError: _old, renewLogin: _r, ...rest } = readState(cfg.dataDir);
+  if (renewed && rest.plusBlockedReason === "Anmeldung ungültig") { delete rest.plusBlockedUntil; delete rest.plusBlockedReason; }
   writeState(cfg.dataDir, { ...rest, maintainedAt: new Date(now).toISOString(), ...(error ? { maintainError: error } : {}) });
 }
 const pickLuna = (cfg: Config) => {

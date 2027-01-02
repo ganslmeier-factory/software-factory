@@ -3,7 +3,7 @@
 // Anmeldung: ChatGPT Plus zuerst (Zugangsdatei in CODEX_DIR), API-Schlüssel OPENAI_API_KEY als Reserve mit Monatsgrenze.
 // Was nicht passt (Tippfehler, keine Anmeldung, Budget erreicht), fällt auf Claude zurück. Der Dienst stürzt nie wegen dieser Einstellungen ab.
 
-import { copyFileSync, chownSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const FAMILIES = ["astra", "sol", "terra", "luna"] as const;
@@ -86,6 +86,8 @@ export type OpenAIState = {
   rejected?: Record<string, string>;
   /** Letzte Pflege (Katalog geholt, Anmeldung frisch gehalten) */
   maintainedAt?: string; maintainError?: string;
+  /** OpenAI hat die Anmeldung abgelehnt: beim nächsten Durchlauf erneuern, statt auf die tägliche Pflege zu warten */
+  renewLogin?: boolean;
 };
 const stateFile = (dataDir: string) => join(dataDir, "openai", "state.json");
 export const catalogFile = (dataDir: string) => join(dataDir, "openai", "catalog.json");
@@ -113,6 +115,7 @@ export function afterError(s: OpenAIState, kind: string | undefined, model: stri
   if ((kind === "usage_limit" || kind === "auth") && auth === "plus") {
     // Ohne genaue Angabe eine Stunde Pause für Plus. Der nächste Lauf nimmt den Schlüssel oder Claude.
     next.plusBlockedUntil = new Date(now.getTime() + (kind === "auth" ? 6 : 1) * 3600_000).toISOString();
+    if (kind === "auth") next.renewLogin = true;
     next.plusBlockedReason = kind === "auth" ? "Anmeldung ungültig" : "Kontingent aufgebraucht";
   }
   return next;
@@ -227,34 +230,65 @@ export function lastRefresh(file: string): string {
   try { return String(JSON.parse(readFileSync(file, "utf8")).last_refresh ?? ""); } catch { return ""; }
 }
 
-/** Eigenes CODEX_HOME für einen Job: Kopie der Anmeldung (nur bei Plus) und config.toml. */
+/** Ablauf des Zugangs-Tokens in Millisekunden, 0 = nicht lesbar */
+export function accessExpires(file: string): number {
+  try { return (Number(JSON.parse(Buffer.from(JSON.parse(readFileSync(file, "utf8")).tokens.access_token.split(".")[1], "base64url").toString()).exp) || 0) * 1000; } catch { return 0; }
+}
+
+/**
+ * Eigenes CODEX_HOME für einen Job: config.toml und bei Plus die Anmeldung ohne Erneuerungs-Token. Das gilt nur einmal: Erneuert ein Job
+ * damit, sind alle anderen Kopien und die zentrale Datei ungültig. Ohne es kann kein Job die Anmeldung verbrauchen, auch keiner auf einem
+ * Zuarbeiter, der mittendrin ausgeht. Der Zugang selbst gilt etwa 10 Tage, erneuert wird er nur vom Runner (maintainOpenAI).
+ */
 export function jobCodexHome(dataDir: string, name: string, auth: "plus" | "key", uid: number, dir = CODEX_DIR): string {
   const home = join(dataDir, "codex-jobs", name);
   rmSync(home, { recursive: true, force: true });
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  writeFileSync(join(home, "config.toml"), 'cli_auth_credentials_store = "file"\n');
-  if (auth === "plus") copyFileSync(join(dir, "auth.json"), join(home, "auth.json"));
+  writeFileSync(join(home, "config.toml"), CODEX_TOML);
+  if (auth === "plus") {
+    const login = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
+    writeFileSync(join(home, "auth.json"), JSON.stringify({ ...login, OPENAI_API_KEY: null, tokens: { ...login.tokens, refresh_token: "" } }), { mode: 0o600 });
+  }
   for (const f of ["", "config.toml", ...(auth === "plus" ? ["auth.json"] : [])]) chownSync(join(home, f), uid, uid);
   return home;
 }
+const CODEX_TOML = 'cli_auth_credentials_store = "file"\n';
 
+/** Nach dem Lauf: die Kopie der Anmeldung löschen. Zurück kommt nichts, ein Job kann sie nicht erneuern. */
+export const dropCodexHome = (dataDir: string, name: string) => rmSync(join(dataDir, "codex-jobs", name), { recursive: true, force: true });
+
+const renewDir = (dataDir: string) => join(dataDir, "openai", "renew");
 /**
- * Nach dem Lauf: Hat Codex im Job die Anmeldung erneuert, übernimmt der Runner die neuere Datei.
- * Sonst wäre die zentrale Datei nach einer Erneuerung womöglich ungültig. Danach wird die Kopie gelöscht.
+ * Ordner, in dem der Runner die Anmeldung erneuert. Codex erneuert von sich aus erst Minuten vor dem Ablauf des Zugangs, dann täten es
+ * mehrere gleichzeitig. Ohne lesbaren Zugang und mit altem Datum tut es der nächste Aufruf sofort. Die zentrale Datei bleibt bis zum Erfolg unberührt.
  */
-export function takeBackLogin(dataDir: string, name: string, dir = CODEX_DIR): boolean {
-  const home = join(dataDir, "codex-jobs", name), copy = join(home, "auth.json"), master = join(dir, "auth.json");
-  let taken = false;
-  const a = lastRefresh(copy), b = lastRefresh(master);
-  if (a && existsSync(master) && (!b || Date.parse(a) > Date.parse(b))) {
-    try { JSON.parse(readFileSync(copy, "utf8")); copyFileSync(copy, master); taken = true; } catch {}
-  }
+export function renewHome(dataDir: string, uid: number, dir = CODEX_DIR): string {
+  const home = renewDir(dataDir), login = JSON.parse(readFileSync(join(dir, "auth.json"), "utf8"));
   rmSync(home, { recursive: true, force: true });
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home, "config.toml"), CODEX_TOML);
+  writeFileSync(join(home, "auth.json"), JSON.stringify({ ...login, last_refresh: "2020-01-01T00:00:00Z", tokens: { ...login.tokens, access_token: "erneuern" } }), { mode: 0o600 });
+  for (const f of ["", "config.toml", "auth.json"]) chownSync(join(home, f), uid, uid);
+  return home;
+}
+/** Hat Codex dort erneuert, gilt das ab jetzt. Auch nach einem Absturz dazwischen: Das alte Erneuerungs-Token ist dann schon verbraucht. */
+export function takeRenewed(dataDir: string, dir = CODEX_DIR): boolean {
+  const copy = join(renewDir(dataDir), "auth.json"), master = join(dir, "auth.json");
+  let taken = false;
+  if (accessExpires(copy) > 0 && Date.parse(lastRefresh(copy)) > (Date.parse(lastRefresh(master)) || 0) && JSON.parse(readFileSync(copy, "utf8")).tokens.refresh_token) {
+    const { uid, gid } = statSync(master);
+    writeFileSync(master + ".new", readFileSync(copy), { mode: 0o600 });
+    chownSync(master + ".new", uid, gid);
+    renameSync(master + ".new", master);
+    taken = true;
+  }
+  rmSync(renewDir(dataDir), { recursive: true, force: true });
   return taken;
 }
 
-/** Muss die zentrale Anmeldung erneuert werden? Codex erneuert selbst erst ab etwa 8 Tagen, der Runner vorher und allein. */
+/** Muss die zentrale Anmeldung erneuert werden? Der Zugang gilt etwa 10 Tage, der Runner erneuert vorher und allein. */
 export const loginStale = (file: string, now = Date.now(), days = 5) => {
   const r = lastRefresh(file);
-  return !r || now - Date.parse(r) > days * 86400_000;
+  const end = accessExpires(file);
+  return !r || now - Date.parse(r) > days * 86400_000 || (end > 0 && end - now < 2 * 86400_000);
 };

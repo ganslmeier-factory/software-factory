@@ -23,8 +23,9 @@ In der Konsole unter **Team** die Gruppe „OpenAI“ wählen oder in der Config
 ## Anmeldung
 
 1. **ChatGPT Plus (zuerst):** einmal `cd /opt/software-factory && sudo ./scripts/codex-probe.sh` (beim ersten Mal mit Anmeldung per
-   Gerätecode). Die Zugangsdatei liegt in `/var/lib/software-factory/codex`. Jeder Job bekommt nur eine Kopie. Der Runner hält
-   die Anmeldung selbst frisch (spätestens alle 5 Tage, allein), damit parallele Jobs sie nicht gegenseitig ungültig machen.
+   Gerätecode). Die Zugangsdatei liegt in `/var/lib/software-factory/codex`. Jeder Job bekommt nur eine Kopie des Zugangs,
+   ohne das Erneuerungs-Token. Das gilt nur einmal, und so können parallele Jobs die Anmeldung nicht gegenseitig ungültig machen, auch nicht auf einem
+   [Zuarbeiter](zuarbeiter.md). Nur der Runner erneuert sie, spätestens alle 5 Tage und sofort, wenn OpenAI sie ablehnt.
    Erneuern: `sudo ./scripts/codex-probe.sh --login`.
 2. **API-Schlüssel (Reserve):** `OPENAI_API_KEY=sk-...` in `/etc/software-factory/secrets.env`, dann `sudo systemctl restart software-factory`.
    Er springt ein, wenn Plus nicht angemeldet ist oder pausiert. Kosten werden aus den Tokens und einer Preistabelle berechnet

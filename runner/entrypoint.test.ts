@@ -127,6 +127,7 @@ test("Abbruch im Volllauf: Der gemeldete Bau wird zu Ende geprüft, ohne Agent u
   assert.deepEqual([w.json("status.json").status, w.json("status.json").pr], ["accepting", "https://x/pull/5"]);
   assert.deepEqual([w.json("verify.json").ok, w.json("verify.json").sha, w.remote()], [true, sha, sha]);
   assert.deepEqual(w.calls(), ["a"], "der grüne Check läuft nicht noch einmal");
+  assert.match(w.read("work/verify.md"), /✅ \(schon vorher grün, gleicher Commit\)/, "und das steht dabei");
 });
 
 test("Abbruch im Volllauf: Rotes geht mit dem ganzen Auftrag an eine neue Sitzung", async () => {

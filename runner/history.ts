@@ -16,7 +16,7 @@ const hasIssue = (r: any) => r.repo && r.issue;
 /** Ohne Besitzer: Zieht ein Repo um, gehören die Zeilen davor und danach zur selben Aufgabe */
 const taskKey = (r: any) => `${String(r.repo).split("/").pop()!.toLowerCase()}#${r.issue}`;
 /** Abnahme-Läufe ohne Urteil, die die Factory von selbst wiederholt */
-const NO_VERDICT = new Set(["interrupted", "host-lost", "limit", "agent-switch", "safety-retry"]);
+const NO_VERDICT = new Set(["interrupted", "host-lost", "moved", "limit", "agent-switch", "safety-retry"]);
 const firstAccept = (rs: any[]) => rs.find((r) => r.phase === "accept" && !NO_VERDICT.has(r.status));
 
 function tasksOf(rows: any[]): any[][] {
