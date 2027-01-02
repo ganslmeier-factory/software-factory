@@ -25,6 +25,7 @@ import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from 
 import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, suiteFile, suiteGate, suiteSummary, suiteText, suitesDir, writeSuite, type SuiteState } from "./suite.ts";
 import { history } from "./history.ts";
+import { readEnergy } from "./energy.ts";
 import { rollouts } from "./rollouts.ts";
 import { collectSignals, readSignals } from "./signals.ts";
 import { improveDue, inboxRepo, parseRequests, readInbox, reportsDir, saveReport, sendRequests, type ImproveConfig } from "./improve.ts";
@@ -77,7 +78,7 @@ export type Config = {
   designGate?: "spec" | "always" | "never";
   /** Weboberfläche (Konsole) im Heimnetz. Aktiv, sobald ein Passwort gesetzt ist. Login: factory / password.
    *  statusToken: nur Lesen von /api/status bzw. Heimdall-Kachel (Authorization: Bearer <statusToken>).
-   *  activityToken: nur Melden an /api/activity (siehe activity.ts). */
+   *  activityToken: nur Melden an /api/activity (siehe activity.ts) und /api/energy (siehe energy.ts). */
   /** Projektleiter je Repo: Anbieter (heute nur "claude") und Link zum Chat, den die Konsole öffnet */
   leads?: Record<string, { provider?: string; chatUrl?: string }>;
   console?: { port?: number; password: string; statusToken?: string; activityToken?: string };
@@ -1458,7 +1459,7 @@ async function maybeImprove(cfg: Config, freeSlots: number): Promise<boolean> {
   const inbox = await readInbox(inboxGh(repo), repo).then((eintraege) => ({ erreichbar: true, eintraege }))
     .catch((e) => { log("improve:inbox-error", { repo, error: redact(String(e)).slice(0, 300) }); return { erreichbar: false, eintraege: [] }; });
   writeJobFile(join(work, "postfach.json"), JSON.stringify(inbox, null, 2));
-  writeJobFile(join(work, "zahlen.json"), JSON.stringify({ letzteAuswertung: since || null, ...history(rows, Date.now(), { signals: readSignals(cfg.dataDir, cfg.repos), rollouts: rollouts() }) }, null, 2));
+  writeJobFile(join(work, "zahlen.json"), JSON.stringify({ letzteAuswertung: since || null, ...history(rows, Date.now(), { signals: readSignals(cfg.dataDir, cfg.repos), rollouts: rollouts(), energy: readEnergy(cfg.dataDir) }) }, null, 2));
   const access = await githubAccess(cfg, "sf-improve", cfg.factoryRepo, "improve");
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
