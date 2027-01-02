@@ -24,7 +24,7 @@ import { byPriority, fetchDispatch, flagStatus, flagsOf, type Dispatch } from ".
 import { leadActive, mergeAlerts, mergeApproved, syncStatus, watchMerges } from "./lead.ts";
 import { ensureLabel, stepOf, SPEC_TAG, fetchOpenIssues, unmetNeeds, waitText, waitsFor, type OpenIssue } from "./picks.ts";
 import { isAcceptanceStep, readSuite, suiteCommand, suiteDue, suiteFailText, suiteFile, suiteGate, suiteSummary, suiteText, suitesDir, writeSuite, type SuiteState } from "./suite.ts";
-import { history } from "./history.ts";
+import { history, median } from "./history.ts";
 import { readEnergy } from "./energy.ts";
 import { rollouts } from "./rollouts.ts";
 import { collectSignals, readSignals } from "./signals.ts";
@@ -336,7 +336,7 @@ type IssueState = { lostRetries?: number;
   /** Der Zuarbeiter dieses Namens hat den Lauf verloren (Rechner aus, Verbindung weg). Startet woanders neu, ohne einen Versuch zu verbrauchen */
   hostLost?: string;
   /** Der Server selbst ging während des Laufs aus: Neustart beim nächsten Durchlauf, ohne einen Versuch zu verbrauchen. outages = wie oft in dieser Station */
-  serverLost?: boolean; outages?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
+  serverLost?: boolean; movedSha?: string; outages?: number; designSha?: string; autoRetries?: number; acceptedSha?: string; mergeHold?: string;
   /** Wie oft ein Codex-Lauf auf einen anderen Weg (Schlüssel, ältere Version, Claude) umgestellt wurde */
   agentSwitches?: number;
   /** OpenAI hat die Station als Sicherheitsrisiko gesperrt: Sie läuft als Nächstes einmal mit Claude (safetyFallback).
@@ -1026,21 +1026,45 @@ async function hostLost(cfg: Config, c: Container, why: string) {
 
 /** So lange wartet ein Bau mindestens auf die Testsperre, bevor er umzieht: Dort holt er das Repo neu und installiert alles noch einmal. */
 const MOVE_AFTER_MINUTES = 5;
-const waitsForLock = (dir: string) => Number(readJobJson(join(dir, "queue.json"), 10_000)?.since) > 0;
+const since = (dir: string, file: string) => Number(readJobJson(join(dir, file), 10_000)?.since) || 0;
+/** So viele Minuten muss der Umzug sparen, wenn die Checks auf dem Master schon laufen */
+const MOVE_GAIN_MINUTES = 10;
+
+/** Übliche Dauer der Pflicht-Checks eines Repos auf einem Rechner in Minuten, ohne Warten auf die Testsperre: Median der letzten fünf Baue, null = noch nicht gemessen */
+export function checkMinutes(metrics: string, repo: string, host?: string): number | null {
+  const found: number[] = [];
+  for (const l of metrics.trim().split("\n").reverse()) {
+    if (found.length === 5) break;
+    try {
+      const m = JSON.parse(l);
+      if (m.repo === repo && m.phase === "build" && m.status === "accepting" && (m.host ?? undefined) === host && m.checkSeconds > 0) found.push((m.checkSeconds - (m.queueSeconds ?? 0)) / 60);
+    } catch {}
+  }
+  return median(found);
+}
 
 /**
- * Ein Bau auf dem Master ist gepusht und gemeldet, wartet aber auf die Testsperre. Hat ein Zuarbeiter einen freien Platz und testet dort
- * gerade niemand, holt er die fehlenden Pflicht-Checks nach. Schon grüne gelten weiter. Liefert true, wenn der Platz auf dem Master frei ist.
+ * Ein Bau auf dem Master ist gepusht und gemeldet, es fehlen nur Pflicht-Checks. Hat ein Zuarbeiter einen freien Platz und testet dort
+ * gerade niemand, holt er sie nach: wenn der Bau hier auf die Testsperre wartet, oder wenn seine Checks laufen, dort aber nach den
+ * gemessenen Zeiten deutlich früher fertig wären. Schon grüne gelten weiter. Liefert true, wenn der Platz auf dem Master frei ist.
  */
 async function moveToWorker(cfg: Config, c: Container, issue: Issue, noQuestions: boolean): Promise<boolean> {
-  const dir = jobDir(cfg, c.repo, c.issue), since = Number(readJobJson(join(dir, "queue.json"), 10_000)?.since);
+  const dir = jobDir(cfg, c.repo, c.issue), now = Date.now();
   if (c.host || !c.running || c.mode === "merge" || c.mode === "conflict" || !isResumable(cfg, c.repo, c.issue, c.phase, c.mode!)) return false;
-  if (!(since > 0) || Date.now() / 1000 - since < MOVE_AFTER_MINUTES * 60) return false;
+  const queued = since(dir, "queue.json"), why = queued ? "queue.json" : "waiting.json", built = readJobJson(join(dir, "built.json"), 50_000);
+  if (queued ? now / 1000 - queued < MOVE_AFTER_MINUTES * 60 : !since(dir, why)) return false;
+  // Laufende Checks nur einmal je Stand abbrechen, sonst käme ein Bau nie ans Ende, wenn der Start dort immer wieder scheitert
+  if (!queued && getState(cfg, c.repo, c.issue).movedSha === built?.sha) return false;
   const place = await placeFor(cfg, c.repo, c.issue, c.phase, c.mode!, agentKind(c), 0);
-  const testing = (o: Container) => Number(readJobJson(join(jobDir(cfg, o.repo, o.issue), "waiting.json"), 10_000)?.since) > 0;
-  if (!place?.worker || workerJobs(cfg).some((o) => o.host === place.worker!.name && testing(o))) return false;
-  if (!waitsForLock(dir)) return false; // in der Zwischenzeit dran
-  const pr = String(readJobJson(join(dir, "built.json"), 50_000)?.pr ?? "") || undefined;
+  if (!place?.worker || workerJobs(cfg).some((o) => o.host === place.worker!.name && since(jobDir(cfg, o.repo, o.issue), "waiting.json"))) return false;
+  if (!queued) {
+    const metrics = readJobFile(join(cfg.dataDir, "metrics.jsonl"), 2_000_000) ?? "";
+    const here = checkMinutes(metrics, c.repo), there = checkMinutes(metrics, c.repo, place.worker.name);
+    if (here === null || there === null || here - (waitedMinutes(dir, now) - queuedMinutes(dir, now)) < there + MOVE_GAIN_MINUTES) return false;
+  }
+  if (!since(dir, why)) return false; // in der Zwischenzeit dran oder fertig
+  const pr = String(built?.pr ?? "") || undefined;
+  setState(cfg, c.repo, c.issue, { ...getState(cfg, c.repo, c.issue), movedSha: built?.sha });
   await killJob(cfg, c);
   // Gerade noch fertig geworden: Der nächste Durchlauf wertet ihn aus
   if (END_STATES[c.phase].includes(readJobJson(join(dir, "status.json"))?.status)) return false;
@@ -1049,7 +1073,7 @@ async function moveToWorker(cfg: Config, c: Container, issue: Issue, noQuestions
     choice: { agent: c.agent === "codex" ? "codex" : "claude", model: c.model ?? modelFor(cfg, c.phase), auth: c.auth ?? "claude", ...(c.fallback ? { fallback: c.fallback } : {}) } as AgentChoice });
   const { serverLost: _s, ...s } = getState(cfg, c.repo, c.issue);
   setState(cfg, c.repo, c.issue, s);
-  log("job:moved", { repo: c.repo, issue: c.issue, phase: c.phase, worker: place.worker.name });
+  log("job:moved", { repo: c.repo, issue: c.issue, phase: c.phase, worker: place.worker.name, why: queued ? "lock" : "faster" });
   return true;
 }
 
