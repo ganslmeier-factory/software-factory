@@ -34,7 +34,7 @@ Kommt der Zuarbeiter zurück, löscht der Master dort alle Factory-Container und
 
 Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
 
-**Umzug.** Wartet ein gepushter, gemeldeter Bau auf dem Master länger als fünf Minuten auf die Testsperre, zieht er um, sobald ein Zuarbeiter einen Platz frei hat und dort niemand testet. Schon grüne Checks gelten weiter, ein Versuch wird nicht verbraucht. In `metrics.jsonl` steht dafür `moved`. Zurück zieht kein Lauf.
+**Umzug.** Wartet ein gepushter, gemeldeter Bau auf dem Master länger als fünf Minuten auf die Testsperre, zieht er um, sobald ein Zuarbeiter einen Platz frei hat und dort niemand testet. Laufen seine Checks auf dem Master schon, zieht er nur um, wenn sie auf dem Zuarbeiter voraussichtlich mindestens zehn Minuten früher fertig sind. Grundlage ist die übliche Dauer der letzten fünf Baue je Rechner und Repo. Wird der Master schneller, hört das von selbst auf. Schon grüne Checks gelten weiter, ein Versuch wird nicht verbraucht. In `metrics.jsonl` steht dafür `moved`. Zurück zieht kein Lauf.
 
 ## Einrichten
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentKind, placeFor, consoleState, finish, overTime, queuedMinutes, setApp, setBootedAt, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+import { agentKind, checkMinutes, placeFor, consoleState, finish, overTime, queuedMinutes, setApp, setBootedAt, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
 import { syncWorkers, resetWorkers } from "./workers.ts";
 
 setBootedAt(() => 0); // der Server läuft in den Tests schon immer, außer wo es um seinen Ausfall geht
@@ -281,13 +281,20 @@ test("Endet ein Lauf mitten im Durchlauf, startet die nächste Station erst nach
 
 test("Umzug: Ein gemeldeter Bau, der nur auf die Testsperre wartet, holt die Checks auf dem Zuarbeiter nach", async () => {
   setApp({ slug: "app", covers: () => true, token: async () => "t", gitAuthor: async () => ({ name: "b", email: "b" }), refresh: async () => {} } as any);
-  const run = async (o: { waiting?: number; built?: boolean; testing?: boolean; paused?: boolean; away?: boolean; done?: boolean; broken?: boolean } = {}) => {
+  const run = async (o: { waiting?: number; built?: boolean; testing?: boolean; paused?: boolean; away?: boolean; done?: boolean; broken?: boolean; here?: number; there?: number; runs?: number; movedSha?: string } = {}) => {
     resetWorkers(); clean();
     const w = world(), since = Math.round(Date.now() / 1000) - (o.waiting ?? 600), there: string[] = [];
     const workers = [{ name: "TAROX", host: "ssh://f@t", slots: 2, repos: ["o/r"], testAccess: ["o/r"] }];
     w.stage = "working"; w.state({ designSha: "d", interrupted: "used" });
     writeFileSync(join(w.dir, "state", "o__r__7.station"), "build");
     w.file("status.json", { status: "working", step: "verifying" }); w.file("queue.json", { seconds: 0, since }); w.file("waiting.json", { seconds: 0, since });
+    // Die Checks laufen schon seit o.runs Minuten, vorher übliche Dauer (Minuten) auf dem Master und auf dem TAROX
+    if (o.runs !== undefined) {
+      w.file("queue.json", { seconds: 300 }); w.file("waiting.json", { seconds: 0, since: Math.round(Date.now() / 1000) - 300 - o.runs * 60 });
+      w.state({ designSha: "d", interrupted: "used", movedSha: o.movedSha });
+      const row = (min: number, host?: string) => JSON.stringify({ repo: "o/r", phase: "build", status: "accepting", checkSeconds: min * 60 + 300, queueSeconds: 300, host }) + "\n";
+      writeFileSync(join(w.dir, "metrics.jsonl"), (o.here ? row(o.here) : "") + (o.there ? row(o.there, "TAROX") : ""));
+    }
     w.file("claude.jsonl", { type: "result", result: "ok", total_cost_usd: 2 }); w.file("verify.json", { ...green(HEAD), ok: false });
     if (o.built !== false) w.file("built.json", { summary: "s", pr: "u5", sha: HEAD });
     const other = { name: "sf-o-r-8", repo: "o/r", issue: 8, phase: "build", mode: "new", running: true, startedAt: new Date().toISOString(), finishedAt: "", exitCode: 0, host: "TAROX" };
@@ -330,6 +337,13 @@ test("Umzug: Ein gemeldeter Bau, der nur auf die Testsperre wartet, holt die Che
     for (const [why, o] of Object.entries({ "wartet erst kurz": { waiting: 60 }, "Agent arbeitet noch": { built: false }, "dort testet schon jemand": { testing: true }, "TAROX aus": { away: true } }))
       assert.deepEqual([(await run(o)).moved, (await run(o)).running], [false, true], why);
     assert.equal((await run({ paused: true })).moved, false, "Not-Aus");
+
+    // Checks laufen schon: Umzug nur, wenn er nach den gemessenen Zeiten deutlich spart, und nur einmal je Stand
+    for (const [why, o, moves] of [["Master langsam", { here: 60, there: 5, runs: 5 }, true], ["bald fertig", { here: 60, there: 5, runs: 50 }, false], ["Master wieder schnell", { here: 8, there: 5, runs: 0 }, false],
+      ["dort nie gemessen", { here: 60, runs: 5 }, false], ["hier nie gemessen", { there: 5, runs: 5 }, false], ["schon einmal umgezogen", { here: 60, there: 5, runs: 5, movedSha: HEAD }, false], ["dort testet jemand", { here: 60, there: 5, runs: 5, testing: true }, false]] as const)
+      assert.equal((await run(o)).moved, moves, why);
+    const rows = [[90, "accepting"], [50, "accepting"], [60, "accepting"], [1, "moved"], [55, "accepting"], [58, "accepting"], [57, "accepting"]].map(([m, status]) => JSON.stringify({ repo: "o/r", phase: "build", status, checkSeconds: (m as number) * 60 })).join("\n");
+    assert.deepEqual([checkMinutes(rows, "o/r"), checkMinutes(rows, "o/r", "TAROX"), checkMinutes(rows, "o/x")], [57, null, null]);
 
     const done = await run({ done: true });
     assert.ok(!done.moved && !existsSync(join(done.w.dir, "metrics.jsonl")), "gerade fertig geworden: der nächste Durchlauf wertet aus");
