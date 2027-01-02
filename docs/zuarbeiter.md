@@ -27,12 +27,16 @@ Kommt der Zuarbeiter zurück, löscht der Master dort alle Factory-Container und
 
 ## Was auf dem Master bleibt
 
-- Läufe mit OpenAI-Modellen (die Anmeldung gibt es nur einmal)
+- Läufe mit dem API-Schlüssel von OpenAI. Läufe über ChatGPT Plus dürfen auf den Zuarbeiter: Jeder bekommt eine Kopie des Zugangs ohne das Erneuerungs-Token. Er kann die Anmeldung also nicht ungültig machen, auch nicht, wenn der Rechner mittendrin ausgeht. Nach dem Lauf löscht der Master die Kopie, nach einem Ausfall beim nächsten Kontakt; spätestens nach etwa 10 Tagen ist sie wertlos
 - Läufe für Repos ohne [GitHub App](github-app.md): Sie bekämen sonst deinen persönlichen GitHub-Zugang
 - Läufe mit Zugang zu Testsystemen (`repo-env`), außer das Repo steht unter `testAccess`
 - volle Testreihe, Vorschauen und Verbesserungs-Lauf
 
-Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist. Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
+Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bleibt auf demselben Rechner. Fehlen nach einem Abbruch nur noch die Pflicht-Checks, geht es dort weiter, wo zuerst ein Platz frei ist.
+
+**Umzug.** Wartet ein gepushter, gemeldeter Bau auf dem Master länger als fünf Minuten auf die Testsperre, zieht er um, sobald ein Zuarbeiter einen Platz frei hat und dort niemand testet. Schon grüne Checks gelten weiter, ein Versuch wird nicht verbraucht. In `metrics.jsonl` steht dafür `moved`. Zurück zieht kein Lauf.
+
+Ist dieser Zuarbeiter aus, geht es woanders mit dem gepushten Stand weiter.
 
 ## Einrichten
 
@@ -41,9 +45,9 @@ Wer nach einer Antwort oder einem Fehler in seinem Arbeitsordner weitermacht, bl
 - Linux auf x86-64 wie der Master, Docker, SSH-Server, Zeitabgleich (weicht die Uhr um mehr als zwei Minuten ab, bekommt er nichts)
 - ein Nutzer `factory` in der Gruppe `docker`, Anmeldung nur mit Schlüssel
 - Firewall eingehend: nur TCP 22 vom Master. Sonst nichts, der Zuarbeiter bietet keine eigenen Dienste an.
-- Firewall ausgehend: DNS und Internet (GitHub, Claude-API, Paketquellen), das übrige Heimnetz gesperrt wie beim Master. Mit `testAccess` zusätzlich die Adressen und Ports der Testsysteme, das muss nicht 443 sein.
+- Firewall ausgehend: DNS und Internet (GitHub, Claude-API, für OpenAI-Modelle `chatgpt.com`, Paketquellen), das übrige Heimnetz gesperrt wie beim Master. Mit `testAccess` zusätzlich die Adressen und Ports der Testsysteme, das muss nicht 443 sein.
 
-> Zugriff auf Docker ist voller Zugriff auf diesen Rechner. Dort liegen während eines Laufs außerdem das Claude-Token und ein kurzlebiger GitHub-Token. Auf demselben System sollte nichts anderes Wichtiges laufen.
+> Zugriff auf Docker ist voller Zugriff auf diesen Rechner. Dort liegen während eines Laufs außerdem das Claude-Token (bei OpenAI-Modellen stattdessen der Zugang zu ChatGPT) und ein kurzlebiger GitHub-Token. Auf demselben System sollte nichts anderes Wichtiges laufen.
 
 **Auf dem Master**, als der Nutzer, unter dem die Factory läuft (Vorgabe `root`): Schlüssel anlegen und den öffentlichen Teil beim Nutzer `factory` auf dem Zuarbeiter eintragen, in `~/.ssh/authorized_keys` mit `from="<Adresse des Masters>",restrict ` davor. Ist das Heimnetz für den Master gesperrt, braucht seine Firewall eine Ausnahme: ausgehend TCP 22 zum Zuarbeiter, vor der Sperre.
 

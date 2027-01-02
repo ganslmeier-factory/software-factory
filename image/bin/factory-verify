@@ -75,9 +75,10 @@ red_tests() {
 
 while IFS=$'\t' read -r NAME CMD; do
   [ -z "$NAME" ] && continue
+  REUSED=false
   LOG="$WORKDIR/verify-logs/$(printf '%s' "$NAME" | tr -c 'A-Za-z0-9._-' '_').log"
   if jq -e --arg n "$NAME" --arg c "$CMD" 'any(.[]; .name == $n and .cmd == $c and .exit == 0)' <<<"$OLD" >/dev/null; then
-    echo "▶ $NAME: auf ${SHA:0:7} schon bestanden"
+    echo "▶ $NAME: auf ${SHA:0:7} schon bestanden"; REUSED=true
     ENTRY=$(jq -c --arg n "$NAME" 'map(select(.name == $n))[0]' <<<"$OLD")
     # In der Abnahme stammt das Ergebnis aus dem Bau: Vom Protokoll gibt es dann nur das Ende
     [ -f "$LOG" ] || jq -r '.tail // ""' <<<"$ENTRY" > "$LOG"
@@ -106,7 +107,8 @@ while IFS=$'\t' read -r NAME CMD; do
   CODE=$(jq -r .exit <<<"$ENTRY"); TRIES=$(jq -r '.attempts // 1' <<<"$ENTRY")
   if [ "$CODE" -eq 0 ]; then ICON="✅"; [ "$TRIES" -gt 1 ] && ICON="✅ erst im zweiten Anlauf"
     RED=$(jq -r '.retried // [] | length' <<<"$ENTRY"); [ "$RED" -gt 0 ] && ICON+=" (nur rote Tests wiederholt: $RED)"
-    [ "$(jq -r '.station // ""' <<<"$ENTRY")" = build ] && ICON+=" (aus dem Bau, gleicher Commit)"
+    [ "$(jq -r '.station // ""' <<<"$ENTRY")" = build ] && { ICON+=" (aus dem Bau, gleicher Commit)"; REUSED=false; }
+    $REUSED && ICON+=" (schon vorher grün, gleicher Commit)"
   else ICON="❌ Exit $CODE"; FAILED=1; fi
   MD+="| $NAME | \`${CMD//%/%%}\` | $ICON |\n"
   save false

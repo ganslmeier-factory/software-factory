@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { consoleState, finish, overTime, queuedMinutes, setBootedAt, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+import { agentKind, placeFor, consoleState, finish, overTime, queuedMinutes, setApp, setBootedAt, setFactoryLogin, stationDir, tick, waitedMinutes } from "./main.ts";
+import { syncWorkers, resetWorkers } from "./workers.ts";
 
 setBootedAt(() => 0); // der Server läuft in den Tests schon immer, außer wo es um seinen Ausfall geht
 const OLD = "aaaaaaa1", HEAD = "bbbbbbb2", MAIN = "ccccccc3";
@@ -276,6 +277,80 @@ test("Endet ein Lauf mitten im Durchlauf, startet die nächste Station erst nach
   assert.ok(w.runs[0].includes("PHASE=accept"));
   assert.ok(!w.state().interrupted, "die Abnahme hat wieder einen eigenen Neustart");
   clean();
+});
+
+test("Umzug: Ein gemeldeter Bau, der nur auf die Testsperre wartet, holt die Checks auf dem Zuarbeiter nach", async () => {
+  setApp({ slug: "app", covers: () => true, token: async () => "t", gitAuthor: async () => ({ name: "b", email: "b" }), refresh: async () => {} } as any);
+  const run = async (o: { waiting?: number; built?: boolean; testing?: boolean; paused?: boolean; away?: boolean; done?: boolean; broken?: boolean } = {}) => {
+    resetWorkers(); clean();
+    const w = world(), since = Math.round(Date.now() / 1000) - (o.waiting ?? 600), there: string[] = [];
+    const workers = [{ name: "TAROX", host: "ssh://f@t", slots: 2, repos: ["o/r"], testAccess: ["o/r"] }];
+    w.stage = "working"; w.state({ designSha: "d", interrupted: "used" });
+    writeFileSync(join(w.dir, "state", "o__r__7.station"), "build");
+    w.file("status.json", { status: "working", step: "verifying" }); w.file("queue.json", { seconds: 0, since }); w.file("waiting.json", { seconds: 0, since });
+    w.file("claude.jsonl", { type: "result", result: "ok", total_cost_usd: 2 }); w.file("verify.json", { ...green(HEAD), ok: false });
+    if (o.built !== false) w.file("built.json", { summary: "s", pr: "u5", sha: HEAD });
+    const other = { name: "sf-o-r-8", repo: "o/r", issue: 8, phase: "build", mode: "new", running: true, startedAt: new Date().toISOString(), finishedAt: "", exitCode: 0, host: "TAROX" };
+    if (o.testing) {
+      writeFileSync(join(w.dir, "workers.json"), JSON.stringify({ TAROX: { jobs: { "sf-o-r-8": other }, homes: {} } }));
+      mkdirSync(join(w.dir, "jobs", "o__r__8")); writeFileSync(join(w.dir, "jobs", "o__r__8", "waiting.json"), JSON.stringify({ seconds: 0, since }));
+    }
+    let running = true, gone = false;
+    const box = (issue: number, run: boolean) => ({ Name: `/sf-o-r-${issue}`, Config: { Labels: { "sf.repo": "o/r", "sf.issue": String(issue), "sf.phase": "build", "sf.mode": "rework", "sf.model": "opus", "sf.auto": "1" } },
+      State: { Running: run, ExitCode: run ? 0 : 137, StartedAt: new Date(Date.now() - 1200_000).toISOString(), FinishedAt: new Date().toISOString() } });
+    w.answer = (a) => {
+      if (o.testing && a.startsWith("gh issue list") && a.includes("--state open") && !a.includes("factory-status"))
+        return JSON.stringify([7, 8].map((number) => ({ number, title: "t", body: "Spec: x", url: "u" + number, labels: ["factory", "factory:working"].map((name) => ({ name })), comments: w.comments })));
+      if (o.testing && a.includes("holen-")) throw new Error("gerade nicht abholbar");
+      if (a.includes("docker -H")) {
+        if (a.includes(" info")) return o.away ? "" : JSON.stringify({ ServerVersion: "29", SystemTime: new Date().toISOString(), NCPU: 8, MemTotal: 12e9 });
+        if (a.includes(" images")) return "sf-job-base:0123456789ab\n";
+        if (a.includes(" ps ")) return o.testing ? "sf-o-r-8\n" : "";
+        if (a.includes(" inspect ")) return JSON.stringify([box(8, true)]);
+        if (/ (run|create) /.test(a) && a.includes("sf-o-r-7")) { if (o.broken) throw new Error("SSH weg"); there.push(a); }
+        return "";
+      }
+      if (a.includes("{{.Id}}")) return "sha256:0123456789abcdef\n";
+      if (a === "docker kill sf-o-r-7") { running = false; if (o.done) w.file("status.json", { status: "accepting", pr: "u5" }); return ""; }
+      if (a === "docker rm -f sf-o-r-7") { gone = true; return ""; }
+      if (a.startsWith("docker ps") && a.includes("label=software-factory=1")) return gone ? "" : "sf-o-r-7\n";
+      if (a === "docker inspect sf-o-r-7") return JSON.stringify([box(7, running)]);
+    };
+    await tick({ ...w.cfg({ paused: !!o.paused }), maxParallel: 1, workers });
+    return { w, there, moved: there.length > 0, running, metric: () => w.metric() };
+  };
+  try {
+    const r = await run();
+    assert.ok(r.moved && !r.running);
+    assert.ok(r.there.some((a) => a.includes("RESUME_BUILT=1") && a.includes("MODE=rework")), "ohne Agent, nur die Checks");
+    assert.deepEqual([r.metric().status, r.metric().costUsd, r.metric().host], ["moved", 2, undefined], "Kosten des Agenten bleiben gezählt");
+    assert.ok(existsSync(join(r.w.job, "verify.json")), "grüne Checks gehen mit");
+    assert.deepEqual([r.w.stage, r.w.issueNotes, r.w.state().interrupted, r.w.state().serverLost], ["working", [], "used", undefined], "kein Versuch verbraucht");
+
+    for (const [why, o] of Object.entries({ "wartet erst kurz": { waiting: 60 }, "Agent arbeitet noch": { built: false }, "dort testet schon jemand": { testing: true }, "TAROX aus": { away: true } }))
+      assert.deepEqual([(await run(o)).moved, (await run(o)).running], [false, true], why);
+    assert.equal((await run({ paused: true })).moved, false, "Not-Aus");
+
+    const done = await run({ done: true });
+    assert.ok(!done.moved && !existsSync(join(done.w.dir, "metrics.jsonl")), "gerade fertig geworden: der nächste Durchlauf wertet aus");
+
+    const broken = await run({ broken: true });
+    assert.deepEqual([broken.w.stage, broken.w.state().serverLost, broken.w.state().interrupted], ["working", true, "used"], "Start dort scheitert: geht beim nächsten Durchlauf weiter");
+    assert.ok(existsSync(join(broken.w.job, "built.json")));
+  } finally { setApp(null as any); resetWorkers(); clean(); }
+});
+
+test("Zuarbeiter: Läufe über ChatGPT Plus dürfen dorthin, der API-Schlüssel nicht", async () => {
+  setApp({ slug: "app", covers: () => true, token: async () => "t", gitAuthor: async () => ({ name: "b", email: "b" }), refresh: async () => {} } as any);
+  try {
+    resetWorkers();
+    const w = world(), cfg = { ...w.cfg(), workers: [{ name: "TAROX", host: "ssh://f@t", slots: 2, repos: ["o/r"] }] } as any;
+    w.answer = (a) => a.includes(" info") ? JSON.stringify({ ServerVersion: "29", SystemTime: new Date().toISOString(), NCPU: 8, MemTotal: 12e9 })
+      : a.includes("{{.Id}}") ? "sha256:0123456789abcdef\n" : a.includes(" images") ? "sf-job-base:0123456789ab\n" : a.includes("docker -H") ? "" : undefined;
+    await syncWorkers(cfg, () => {});
+    const where = async (agent: string, auth: string) => (await placeFor(cfg, "o/r", 7, "accept", "new", agentKind({ agent, auth }), 0))?.worker?.name;
+    assert.deepEqual([await where("codex", "plus"), await where("claude", "claude"), await where("codex", "key")], ["TAROX", "TAROX", undefined]);
+  } finally { setApp(null as any); resetWorkers(); clean(); }
 });
 
 test("Abgebrochener Lauf: Nur ein Kommentar, den er nicht kannte, holt den Agenten zurück", async () => {
